@@ -1,0 +1,452 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isStringList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is string);
+    }
+
+    function isMapList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is map);
+    }
+
+    // 1. Users validation
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isBoundedString(data.email, 3, 254)
+        && isBoundedString(data.displayName, 1, 120)
+        && (!('photoURL' in data) || isBoundedString(data.photoURL, 0, 1024))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 2. InstagramAccounts validation (metadata only, no OAuth tokens)
+    function isValidInstagramAccount(data) {
+      return data.keys().hasAll(['userId', 'igUserId', 'username', 'accountType', 'followersCount', 'followsCount', 'mediaCount', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'igUserId', 'username', 'name', 'biography', 'profilePictureUrl', 'accountType', 'followersCount', 'followsCount', 'mediaCount', 'grantedPermissions', 'missingPermissions', 'status', 'lastSyncedAt', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidId(data.igUserId)
+        && isBoundedString(data.username, 1, 64)
+        && (!('name' in data) || isBoundedString(data.name, 0, 120))
+        && (!('biography' in data) || isBoundedString(data.biography, 0, 500))
+        && (!('profilePictureUrl' in data) || isBoundedString(data.profilePictureUrl, 0, 1024))
+        && data.accountType in ['BUSINESS', 'CREATOR', 'MEDIA_CREATOR']
+        && data.followersCount is int && data.followersCount >= 0
+        && data.followsCount is int && data.followsCount >= 0
+        && data.mediaCount is int && data.mediaCount >= 0
+        && (!('grantedPermissions' in data) || isStringList(data.grantedPermissions, 25))
+        && (!('missingPermissions' in data) || isStringList(data.missingPermissions, 25))
+        && data.status in ['connected', 'token_expiring', 'disconnected']
+        && (!('lastSyncedAt' in data) || data.lastSyncedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /instagramAccounts/{accountId} {
+      allow get: if isSignedIn() && isValidId(accountId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerified() && isValidId(accountId)
+        && isValidInstagramAccount(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(accountId)
+        && existing().userId == request.auth.uid
+        && isValidInstagramAccount(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'name', 'biography', 'profilePictureUrl', 'accountType', 'followersCount', 'followsCount', 'mediaCount', 'grantedPermissions', 'missingPermissions', 'status', 'lastSyncedAt', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(accountId) && existing().userId == request.auth.uid;
+    }
+
+    // 3. AccountAnalytics validation
+    function isValidAccountAnalytic(data) {
+      return data.keys().hasAll(['userId', 'igUserId', 'reach28d', 'impressions28d', 'followersCount', 'engagementRate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'igUserId', 'reach28d', 'impressions28d', 'profileViews28d', 'followersCount', 'engagementRate', 'mediaSnapshots', 'activeHours', 'aiReportSummary', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidId(data.igUserId)
+        && data.reach28d is int && data.reach28d >= 0
+        && data.impressions28d is int && data.impressions28d >= 0
+        && (!('profileViews28d' in data) || (data.profileViews28d is int && data.profileViews28d >= 0))
+        && data.followersCount is int && data.followersCount >= 0
+        && data.engagementRate is number && data.engagementRate >= 0 && data.engagementRate <= 100
+        && (!('mediaSnapshots' in data) || isMapList(data.mediaSnapshots, 50))
+        && (!('activeHours' in data) || data.activeHours is map)
+        && (!('aiReportSummary' in data) || isBoundedString(data.aiReportSummary, 0, 8000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /accountAnalytics/{analyticId} {
+      allow get: if isSignedIn() && isValidId(analyticId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerified() && isValidId(analyticId)
+        && isValidAccountAnalytic(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(analyticId)
+        && existing().userId == request.auth.uid
+        && isValidAccountAnalytic(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reach28d', 'impressions28d', 'profileViews28d', 'followersCount', 'engagementRate', 'mediaSnapshots', 'activeHours', 'aiReportSummary', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(analyticId) && existing().userId == request.auth.uid;
+    }
+
+    // 4. UploadedVideos validation
+    function isValidUploadedVideo(data) {
+      return data.keys().hasAll(['userId', 'originalName', 'storedId', 'mimeType', 'sizeBytes', 'title', 'category', 'language', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'originalName', 'storedId', 'mimeType', 'sizeBytes', 'durationSec', 'title', 'category', 'language', 'customInstructions', 'status', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isBoundedString(data.originalName, 1, 255)
+        && isValidId(data.storedId)
+        && isBoundedString(data.mimeType, 1, 64)
+        && data.sizeBytes is int && data.sizeBytes > 0 && data.sizeBytes <= 1073741824
+        && (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 0))
+        && isBoundedString(data.title, 1, 160)
+        && isBoundedString(data.category, 1, 80)
+        && isBoundedString(data.language, 1, 64)
+        && (!('customInstructions' in data) || isBoundedString(data.customInstructions, 0, 1500))
+        && data.status in ['uploaded', 'analyzing', 'analyzed', 'failed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /uploadedVideos/{videoId} {
+      allow get: if isSignedIn() && isValidId(videoId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerified() && isValidId(videoId)
+        && isValidUploadedVideo(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(videoId)
+        && existing().userId == request.auth.uid
+        && isValidUploadedVideo(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'language', 'customInstructions', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSec', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(videoId) && existing().userId == request.auth.uid;
+    }
+
+    // 5. AIContent validation
+    function isValidAIContent(data) {
+      return data.keys().hasAll(['userId', 'videoId', 'reelTitle', 'openingHook', 'caption', 'hashtags', 'approved', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'videoId', 'subject', 'mainTopic', 'visualScenes', 'speechSummary', 'detectedLanguage', 'intendedAudience', 'emotionalTone', 'contentCategory', 'reelTitle', 'openingHook', 'caption', 'hashtags', 'keywords', 'cta', 'coverRecommendation', 'alternativeCaptions', 'approved', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isValidId(data.videoId)
+        && (!('subject' in data) || isBoundedString(data.subject, 0, 500))
+        && (!('mainTopic' in data) || isBoundedString(data.mainTopic, 0, 300))
+        && (!('visualScenes' in data) || isStringList(data.visualScenes, 25))
+        && (!('speechSummary' in data) || isBoundedString(data.speechSummary, 0, 2000))
+        && (!('detectedLanguage' in data) || isBoundedString(data.detectedLanguage, 0, 64))
+        && (!('intendedAudience' in data) || isBoundedString(data.intendedAudience, 0, 300))
+        && (!('emotionalTone' in data) || isBoundedString(data.emotionalTone, 0, 120))
+        && (!('contentCategory' in data) || isBoundedString(data.contentCategory, 0, 120))
+        && isBoundedString(data.reelTitle, 1, 180)
+        && isBoundedString(data.openingHook, 1, 400)
+        && isBoundedString(data.caption, 1, 2200)
+        && isStringList(data.hashtags, 30)
+        && (!('keywords' in data) || isStringList(data.keywords, 30))
+        && (!('cta' in data) || isBoundedString(data.cta, 0, 300))
+        && (!('coverRecommendation' in data) || isBoundedString(data.coverRecommendation, 0, 500))
+        && (!('alternativeCaptions' in data) || isStringList(data.alternativeCaptions, 5))
+        && data.approved is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /aiContent/{contentId} {
+      allow get: if isSignedIn() && isValidId(contentId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerified() && isValidId(contentId)
+        && isValidAIContent(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(contentId)
+        && existing().userId == request.auth.uid
+        && isValidAIContent(incoming())
+        && incoming().userId == existing().userId
+        && incoming().videoId == existing().videoId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['reelTitle', 'openingHook', 'caption', 'hashtags', 'keywords', 'cta', 'coverRecommendation', 'contentCategory', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['approved', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(contentId) && existing().userId == request.auth.uid;
+    }
+
+    // 6. HashtagResearch validation
+    function isValidHashtagResearch(data) {
+      return data.keys().hasAll(['userId', 'niche', 'hashtags', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'niche', 'country', 'language', 'hashtags', 'notes', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isBoundedString(data.niche, 1, 120)
+        && (!('country' in data) || isBoundedString(data.country, 0, 80))
+        && (!('language' in data) || isBoundedString(data.language, 0, 64))
+        && isStringList(data.hashtags, 30)
+        && (!('notes' in data) || isBoundedString(data.notes, 0, 1500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /hashtagResearch/{researchId} {
+      allow get: if isSignedIn() && isValidId(researchId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerified() && isValidId(researchId)
+        && isValidHashtagResearch(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(researchId)
+        && existing().userId == request.auth.uid
+        && isValidHashtagResearch(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['niche', 'country', 'language', 'hashtags', 'notes', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(researchId) && existing().userId == request.auth.uid;
+    }
+
+    // 7. TrendingTopics validation
+    function isValidTrendingTopic(data) {
+      return data.keys().hasAll(['userId', 'country', 'language', 'niche', 'reportDate', 'trends', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'country', 'targetAudience', 'language', 'niche', 'industry', 'ageGroup', 'reportDate', 'trends', 'sources', 'createdAt'])
+        && data.userId == request.auth.uid
+        && isBoundedString(data.country, 1, 80)
+        && (!('targetAudience' in data) || isBoundedString(data.targetAudience, 0, 160))
+        && isBoundedString(data.language, 1, 64)
+        && isBoundedString(data.niche, 1, 120)
+        && (!('industry' in data) || isBoundedString(data.industry, 0, 120))
+        && (!('ageGroup' in data) || isBoundedString(data.ageGroup, 0, 64))
+        && isBoundedString(data.reportDate, 4, 32)
+        && isMapList(data.trends, 15)
+        && (!('sources' in data) || isMapList(data.sources, 30))
+        && data.createdAt is timestamp;
+    }
+
+    match /trendingTopics/{topicId} {
+      allow get: if isSignedIn() && isValidId(topicId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerified() && isValidId(topicId)
+        && isValidTrendingTopic(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(topicId) && existing().userId == request.auth.uid;
+    }
+
+    // 8. ScheduledPosts validation (with terminal state lock on 'published')
+    function isValidScheduledPost(data) {
+      return data.keys().hasAll(['userId', 'title', 'caption', 'scheduledForIso', 'timezone', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'videoId', 'contentId', 'igUserId', 'title', 'caption', 'hashtags', 'scheduledForIso', 'timezone', 'status', 'errorMessage', 'igMediaId', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && (!('videoId' in data) || isValidId(data.videoId))
+        && (!('contentId' in data) || isValidId(data.contentId))
+        && (!('igUserId' in data) || isBoundedString(data.igUserId, 0, 64))
+        && isBoundedString(data.title, 1, 180)
+        && isBoundedString(data.caption, 1, 2200)
+        && (!('hashtags' in data) || isStringList(data.hashtags, 30))
+        && isBoundedString(data.scheduledForIso, 8, 64)
+        && isBoundedString(data.timezone, 1, 64)
+        && data.status in ['draft', 'scheduled', 'processing', 'published', 'failed']
+        && (!('errorMessage' in data) || isBoundedString(data.errorMessage, 0, 1000))
+        && (!('igMediaId' in data) || isBoundedString(data.igMediaId, 0, 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /scheduledPosts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerified() && isValidId(postId)
+        && isValidScheduledPost(incoming())
+        && incoming().status in ['draft', 'scheduled']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(postId)
+        && existing().userId == request.auth.uid
+        && existing().status != 'published'
+        && isValidScheduledPost(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['scheduledForIso', 'timezone', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'caption', 'hashtags', 'scheduledForIso', 'timezone', 'status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'errorMessage', 'igMediaId', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(postId) && existing().userId == request.auth.uid && existing().status != 'published';
+    }
+
+    // 9. PublishedPosts validation (immutable record once published)
+    function isValidPublishedPost(data) {
+      return data.keys().hasAll(['userId', 'igUserId', 'igMediaId', 'title', 'caption', 'publishedAt', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'scheduledPostId', 'igUserId', 'igMediaId', 'permalink', 'title', 'caption', 'publishedAt', 'createdAt'])
+        && data.userId == request.auth.uid
+        && (!('scheduledPostId' in data) || isValidId(data.scheduledPostId))
+        && isBoundedString(data.igUserId, 1, 64)
+        && isBoundedString(data.igMediaId, 1, 128)
+        && (!('permalink' in data) || isBoundedString(data.permalink, 0, 1024))
+        && isBoundedString(data.title, 1, 180)
+        && isBoundedString(data.caption, 1, 2200)
+        && isBoundedString(data.publishedAt, 8, 64)
+        && data.createdAt is timestamp;
+    }
+
+    match /publishedPosts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerified() && isValidId(postId)
+        && isValidPublishedPost(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 10. Competitors validation
+    function isValidCompetitor(data) {
+      return data.keys().hasAll(['userId', 'username', 'niche', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'username', 'niche', 'notes', 'analysis', 'sources', 'lastAnalyzedAt', 'createdAt', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && isBoundedString(data.username, 1, 64) && data.username.matches('^[a-zA-Z0-9._]+$')
+        && isBoundedString(data.niche, 1, 120)
+        && (!('notes' in data) || isBoundedString(data.notes, 0, 1000))
+        && (!('analysis' in data) || data.analysis is map)
+        && (!('sources' in data) || isMapList(data.sources, 20))
+        && (!('lastAnalyzedAt' in data) || isBoundedString(data.lastAnalyzedAt, 0, 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /competitors/{competitorId} {
+      allow get: if isSignedIn() && isValidId(competitorId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerified() && isValidId(competitorId)
+        && isValidCompetitor(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(competitorId)
+        && existing().userId == request.auth.uid
+        && isValidCompetitor(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['niche', 'notes', 'analysis', 'sources', 'lastAnalyzedAt', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(competitorId) && existing().userId == request.auth.uid;
+    }
+
+    // 11. UserPreferences validation
+    function isValidUserPreference(data, userId) {
+      return data.keys().hasAll(['userId', 'timezone', 'defaultCountry', 'defaultLanguage', 'defaultNiche', 'theme', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'timezone', 'defaultCountry', 'defaultLanguage', 'defaultNiche', 'defaultIndustry', 'defaultAudience', 'defaultAgeGroup', 'theme', 'updatedAt'])
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isBoundedString(data.timezone, 1, 64)
+        && isBoundedString(data.defaultCountry, 1, 80)
+        && isBoundedString(data.defaultLanguage, 1, 64)
+        && isBoundedString(data.defaultNiche, 1, 120)
+        && (!('defaultIndustry' in data) || isBoundedString(data.defaultIndustry, 0, 120))
+        && (!('defaultAudience' in data) || isBoundedString(data.defaultAudience, 0, 160))
+        && (!('defaultAgeGroup' in data) || isBoundedString(data.defaultAgeGroup, 0, 64))
+        && data.theme in ['light', 'dark']
+        && data.updatedAt is timestamp;
+    }
+
+    match /userPreferences/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUserPreference(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUserPreference(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['timezone', 'defaultCountry', 'defaultLanguage', 'defaultNiche', 'defaultIndustry', 'defaultAudience', 'defaultAgeGroup', 'theme', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 12. PublishingLogs validation (append-only audit log)
+    function isValidPublishingLog(data) {
+      return data.keys().hasAll(['userId', 'action', 'status', 'message', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'postId', 'action', 'status', 'message', 'createdAt'])
+        && data.userId == request.auth.uid
+        && (!('postId' in data) || isBoundedString(data.postId, 0, 128))
+        && isBoundedString(data.action, 1, 64)
+        && data.status in ['success', 'error', 'info']
+        && isBoundedString(data.message, 1, 1000)
+        && data.createdAt is timestamp;
+    }
+
+    match /publishingLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isVerified() && isValidId(logId)
+        && isValidPublishingLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

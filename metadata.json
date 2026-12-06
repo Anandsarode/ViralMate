@@ -1,0 +1,8 @@
+{
+  "name": "VIRALMATE AI",
+  "description": "Intelligent Instagram Growth & Automation Platform powered by Meta Graph API and Gemini multimodal intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

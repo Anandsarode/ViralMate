@@ -1,0 +1,285 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated VIRALMATE AI user profile.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 1024 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "InstagramAccount": {
+      "title": "InstagramAccount",
+      "description": "Connected Instagram Professional account metadata (OAuth tokens stored encrypted server-side only).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "igUserId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 120 },
+        "biography": { "type": "string", "maxLength": 500 },
+        "profilePictureUrl": { "type": "string", "maxLength": 1024 },
+        "accountType": { "type": "string", "enum": ["BUSINESS", "CREATOR", "MEDIA_CREATOR"] },
+        "followersCount": { "type": "integer" },
+        "followsCount": { "type": "integer" },
+        "mediaCount": { "type": "integer" },
+        "grantedPermissions": { "type": "array", "maxLength": 25 },
+        "missingPermissions": { "type": "array", "maxLength": 25 },
+        "status": { "type": "string", "enum": ["connected", "token_expiring", "disconnected"] },
+        "lastSyncedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "igUserId", "username", "accountType", "followersCount", "followsCount", "mediaCount", "status", "createdAt", "updatedAt"]
+    },
+    "AccountAnalytic": {
+      "title": "AccountAnalytic",
+      "description": "Measured Instagram Graph API account metrics and synced Reels performance snapshots.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "igUserId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reach28d": { "type": "integer" },
+        "impressions28d": { "type": "integer" },
+        "profileViews28d": { "type": "integer" },
+        "followersCount": { "type": "integer" },
+        "engagementRate": { "type": "number" },
+        "mediaSnapshots": { "type": "array", "maxLength": 50 },
+        "activeHours": { "type": "object" },
+        "aiReportSummary": { "type": "string", "maxLength": 8000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "igUserId", "reach28d", "impressions28d", "followersCount", "engagementRate", "createdAt", "updatedAt"]
+    },
+    "UploadedVideo": {
+      "title": "UploadedVideo",
+      "description": "Metadata for videos uploaded to the AI Video Studio.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "originalName": { "type": "string", "maxLength": 255 },
+        "storedId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mimeType": { "type": "string", "maxLength": 64 },
+        "sizeBytes": { "type": "integer" },
+        "durationSec": { "type": "number" },
+        "title": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 80 },
+        "language": { "type": "string", "maxLength": 64 },
+        "customInstructions": { "type": "string", "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["uploaded", "analyzing", "analyzed", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "originalName", "storedId", "mimeType", "sizeBytes", "title", "category", "language", "status", "createdAt", "updatedAt"]
+    },
+    "AIContent": {
+      "title": "AIContent",
+      "description": "Gemini multimodal video analysis and editable Reel publishing metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "videoId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "maxLength": 500 },
+        "mainTopic": { "type": "string", "maxLength": 300 },
+        "visualScenes": { "type": "array", "maxLength": 25 },
+        "speechSummary": { "type": "string", "maxLength": 2000 },
+        "detectedLanguage": { "type": "string", "maxLength": 64 },
+        "intendedAudience": { "type": "string", "maxLength": 300 },
+        "emotionalTone": { "type": "string", "maxLength": 120 },
+        "contentCategory": { "type": "string", "maxLength": 120 },
+        "reelTitle": { "type": "string", "maxLength": 180 },
+        "openingHook": { "type": "string", "maxLength": 400 },
+        "caption": { "type": "string", "maxLength": 2200 },
+        "hashtags": { "type": "array", "maxLength": 30 },
+        "keywords": { "type": "array", "maxLength": 30 },
+        "cta": { "type": "string", "maxLength": 300 },
+        "coverRecommendation": { "type": "string", "maxLength": 500 },
+        "alternativeCaptions": { "type": "array", "maxLength": 5 },
+        "approved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "videoId", "reelTitle", "openingHook", "caption", "hashtags", "approved", "createdAt", "updatedAt"]
+    },
+    "HashtagResearch": {
+      "title": "HashtagResearch",
+      "description": "Saved niche hashtag sets and strategy notes.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "niche": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 80 },
+        "language": { "type": "string", "maxLength": 64 },
+        "hashtags": { "type": "array", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "niche", "hashtags", "createdAt", "updatedAt"]
+    },
+    "TrendingTopic": {
+      "title": "TrendingTopic",
+      "description": "Search-grounded daily trending content research report.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "country": { "type": "string", "maxLength": 80 },
+        "targetAudience": { "type": "string", "maxLength": 160 },
+        "language": { "type": "string", "maxLength": 64 },
+        "niche": { "type": "string", "maxLength": 120 },
+        "industry": { "type": "string", "maxLength": 120 },
+        "ageGroup": { "type": "string", "maxLength": 64 },
+        "reportDate": { "type": "string", "maxLength": 32 },
+        "trends": { "type": "array", "maxLength": 15 },
+        "sources": { "type": "array", "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "country", "language", "niche", "reportDate", "trends", "createdAt"]
+    },
+    "ScheduledPost": {
+      "title": "ScheduledPost",
+      "description": "Draft or scheduled Instagram Reel publishing job.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "videoId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "igUserId": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 180 },
+        "caption": { "type": "string", "maxLength": 2200 },
+        "hashtags": { "type": "array", "maxLength": 30 },
+        "scheduledForIso": { "type": "string", "maxLength": 64 },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["draft", "scheduled", "processing", "published", "failed"] },
+        "errorMessage": { "type": "string", "maxLength": 1000 },
+        "igMediaId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "caption", "scheduledForIso", "timezone", "status", "createdAt", "updatedAt"]
+    },
+    "PublishedPost": {
+      "title": "PublishedPost",
+      "description": "Confirmed post published via Meta Instagram Graph API.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scheduledPostId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "igUserId": { "type": "string", "maxLength": 64 },
+        "igMediaId": { "type": "string", "maxLength": 128 },
+        "permalink": { "type": "string", "maxLength": 1024 },
+        "title": { "type": "string", "maxLength": 180 },
+        "caption": { "type": "string", "maxLength": 2200 },
+        "publishedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "igUserId", "igMediaId", "title", "caption", "publishedAt", "createdAt"]
+    },
+    "Competitor": {
+      "title": "Competitor",
+      "description": "Tracked public Instagram competitor account and public research insights.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9._]+$" },
+        "niche": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "analysis": { "type": "object" },
+        "sources": { "type": "array", "maxLength": 20 },
+        "lastAnalyzedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "niche", "createdAt", "updatedAt"]
+    },
+    "UserPreference": {
+      "title": "UserPreference",
+      "description": "User workspace preferences, target timezone, niche defaults, and appearance.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "defaultCountry": { "type": "string", "maxLength": 80 },
+        "defaultLanguage": { "type": "string", "maxLength": 64 },
+        "defaultNiche": { "type": "string", "maxLength": 120 },
+        "defaultIndustry": { "type": "string", "maxLength": 120 },
+        "defaultAudience": { "type": "string", "maxLength": 160 },
+        "defaultAgeGroup": { "type": "string", "maxLength": 64 },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "timezone", "defaultCountry", "defaultLanguage", "defaultNiche", "theme", "updatedAt"]
+    },
+    "PublishingLog": {
+      "title": "PublishingLog",
+      "description": "Audit trail of real Instagram API publishing attempts and diagnostics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "postId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["success", "error", "info"] },
+        "message": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "action", "status", "message", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Authenticated user profile (owner-only PII isolation)."
+    },
+    "/instagramAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/InstagramAccount" },
+      "description": "User's connected Instagram Professional accounts (no OAuth tokens)."
+    },
+    "/accountAnalytics/{analyticId}": {
+      "schema": { "$ref": "#/entities/AccountAnalytic" },
+      "description": "Measured Instagram Graph API insights and synced Reels performance."
+    },
+    "/uploadedVideos/{videoId}": {
+      "schema": { "$ref": "#/entities/UploadedVideo" },
+      "description": "Metadata for uploaded Reels video files."
+    },
+    "/aiContent/{contentId}": {
+      "schema": { "$ref": "#/entities/AIContent" },
+      "description": "Gemini multimodal video optimization outputs."
+    },
+    "/hashtagResearch/{researchId}": {
+      "schema": { "$ref": "#/entities/HashtagResearch" },
+      "description": "Saved hashtag sets per niche."
+    },
+    "/trendingTopics/{topicId}": {
+      "schema": { "$ref": "#/entities/TrendingTopic" },
+      "description": "Search-grounded trending content research reports."
+    },
+    "/scheduledPosts/{postId}": {
+      "schema": { "$ref": "#/entities/ScheduledPost" },
+      "description": "Scheduled and draft Instagram publishing calendar entries."
+    },
+    "/publishedPosts/{postId}": {
+      "schema": { "$ref": "#/entities/PublishedPost" },
+      "description": "Meta API confirmed published Instagram posts."
+    },
+    "/competitors/{competitorId}": {
+      "schema": { "$ref": "#/entities/Competitor" },
+      "description": "Tracked public Instagram competitors."
+    },
+    "/userPreferences/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreference" },
+      "description": "Per-user workspace preferences and timezone."
+    },
+    "/publishingLogs/{logId}": {
+      "schema": { "$ref": "#/entities/PublishingLog" },
+      "description": "Publishing and integration audit logs."
+    }
+  }
+}
