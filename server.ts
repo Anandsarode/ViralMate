@@ -20,11 +20,18 @@ import {
 import {
   analyzeVideoWithGemini,
   askGrowthAssistantWithGemini,
+  enhanceVideoCopyWithGemini,
   generateAlgorithmReportWithGemini,
   isGeminiConfigured,
   researchCompetitorPublicWithGemini,
   researchTrendsWithGemini,
+  type CopyEnhancementGoal,
+  type VideoAnalysisResult,
 } from './server/lib/gemini';
+import {
+  enhanceVideoWithFfmpeg,
+  getEnhancementPresetConfig,
+} from './server/lib/videoProcessor';
 import {
   buildInstagramOAuthUrl,
   exchangeCodeAndDiscoverInstagramAccount,
@@ -69,6 +76,7 @@ import {
   isValidId,
   resolveConfinedPath,
   sanitizeInstagramUsername,
+  signMediaUrlToken,
   signOAuthState,
   verifyMediaUrlToken,
   verifyOAuthState,
@@ -116,6 +124,80 @@ async function createServer() {
       metaConfigured: meta.configured,
       uploadsWritable: fs.existsSync(UPLOADS_DIR),
     };
+    if (req.query.check === 'video') {
+      const ip = req.ip || req.socket.remoteAddress || '';
+      const isLoopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+      if (!isLoopback) {
+        res.status(403).json({ error: 'Local diagnostic check only.' });
+        return;
+      }
+      const started = Date.now();
+      const tmpClip = path.join('/tmp', `vm_probe_${Date.now()}.mp4`);
+      try {
+        const { execFile } = await import('node:child_process');
+        const { promisify } = await import('node:util');
+        await promisify(execFile)('ffmpeg', [
+          '-y',
+          '-f',
+          'lavfi',
+          '-i',
+          'testsrc=duration=2:size=360x640:rate=24',
+          '-f',
+          'lavfi',
+          '-i',
+          'sine=frequency=440:duration=2',
+          '-c:v',
+          'libx264',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-shortest',
+          tmpClip,
+        ]);
+        const analysis = await analyzeVideoWithGemini(tmpClip, 'video/mp4', {
+          title: 'Quick diagnostic clip',
+          category: 'Tech & AI Tools',
+          language: 'English',
+        });
+        const enhancedCopy = await enhanceVideoCopyWithGemini({
+          subject: analysis.subject,
+          mainTopic: analysis.mainTopic,
+          speechSummary: analysis.speechSummary,
+          visualScenes: analysis.visualScenes,
+          language: 'English',
+          goal: 'auto_optimize',
+          currentTitle: analysis.reelTitle,
+          currentHook: analysis.openingHook,
+          currentCaption: analysis.caption,
+          currentHashtags: analysis.hashtags,
+          currentCta: analysis.cta,
+        });
+        res.json({
+          ...base,
+          videoProbe: {
+            ok: Boolean(analysis.reelTitle && analysis.caption && enhancedCopy.reelTitle),
+            durationMs: Date.now() - started,
+            reelTitle: analysis.reelTitle,
+            enhancedTitle: enhancedCopy.reelTitle,
+            recommendedPreset: analysis.videoEnhancementPlan.recommendedPreset,
+            improvementsCount: enhancedCopy.improvementsApplied.length,
+          },
+        });
+      } catch (err) {
+        res.json({
+          ...base,
+          videoProbe: {
+            ok: false,
+            durationMs: Date.now() - started,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        });
+      } finally {
+        await fs.promises.unlink(tmpClip).catch(() => {});
+      }
+      return;
+    }
     if (req.query.check !== 'ai') {
       res.json(base);
       return;
@@ -586,6 +668,100 @@ async function createServer() {
     }
   );
 
+  interface AsyncVideoJob {
+    jobId: string;
+    type: 'analyze' | 'enhance';
+    userId: string;
+    videoId: string;
+    originalName: string;
+    mimeType: string;
+    sizeBytes: number;
+    status: 'processing' | 'completed' | 'failed';
+    stage: string;
+    progress: number;
+    analysis?: VideoAnalysisResult;
+    enhancedVideo?: {
+      enhancedVideoId: string;
+      previewUrl: string;
+      downloadUrl: string;
+      sizeBytes: number;
+      presetId: string;
+      presetLabel: string;
+      presetSummary: string;
+    };
+    error?: string;
+    updatedAt: number;
+  }
+
+  const videoJobs = new Map<string, AsyncVideoJob>();
+
+  const pruneExpiredVideoJobs = () => {
+    const cutoff = Date.now() - 45 * 60 * 1000;
+    for (const [id, job] of videoJobs.entries()) {
+      if (job.updatedAt < cutoff) {
+        videoJobs.delete(id);
+      }
+    }
+  };
+
+  const startAsyncVideoAnalysisJob = (params: {
+    userId: string;
+    videoId: string;
+    filePath: string;
+    originalName: string;
+    mimeType: string;
+    sizeBytes: number;
+    title: string;
+    category: string;
+    language: string;
+    customInstructions: string;
+  }): AsyncVideoJob => {
+    pruneExpiredVideoJobs();
+    const jobId = `vjob_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    const job: AsyncVideoJob = {
+      jobId,
+      type: 'analyze',
+      userId: params.userId,
+      videoId: params.videoId,
+      originalName: params.originalName,
+      mimeType: params.mimeType,
+      sizeBytes: params.sizeBytes,
+      status: 'processing',
+      stage: 'Preparing video stream for AI visual & audio inspection...',
+      progress: 10,
+      updatedAt: Date.now(),
+    };
+    videoJobs.set(jobId, job);
+
+    void (async () => {
+      try {
+        const analysis = await analyzeVideoWithGemini(params.filePath, params.mimeType, {
+          title: params.title,
+          category: params.category,
+          language: params.language,
+          customInstructions: params.customInstructions,
+          onStage: (stage, progress) => {
+            job.stage = stage;
+            job.progress = progress;
+            job.updatedAt = Date.now();
+          },
+        });
+        job.analysis = analysis;
+        job.status = 'completed';
+        job.stage = 'Video analysis & Reel kit ready.';
+        job.progress = 100;
+        job.updatedAt = Date.now();
+      } catch (err) {
+        job.status = 'failed';
+        job.error = err instanceof Error ? err.message : 'Gemini video analysis failed.';
+        job.stage = 'Analysis failed.';
+        job.updatedAt = Date.now();
+      }
+    })();
+
+    return job;
+  };
+
   app.post('/api/videos/upload/:uploadId/complete', requireAuth, async (req: AuthenticatedRequest, res) => {
     const uid = req.user!.uid;
     const { uploadId } = req.params;
@@ -629,25 +805,263 @@ async function createServer() {
       Date.now()
     );
 
-    try {
-      const analysis = await analyzeVideoWithGemini(finalized.filePath, finalized.mimeType, {
-        title,
-        category,
-        language,
-        customInstructions,
-      });
+    const job = startAsyncVideoAnalysisJob({
+      userId: uid,
+      videoId,
+      filePath: finalized.filePath,
+      originalName: finalized.originalName,
+      mimeType: finalized.mimeType,
+      sizeBytes: finalized.sizeBytes,
+      title,
+      category,
+      language,
+      customInstructions,
+    });
 
-      res.json({
-        videoId,
-        originalName: finalized.originalName,
-        mimeType: finalized.mimeType,
-        sizeBytes: finalized.sizeBytes,
-        analysis,
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Gemini video analysis failed.';
-      res.status(502).json({ error: message, videoId });
+    res.status(202).json({
+      jobId: job.jobId,
+      videoId,
+      originalName: finalized.originalName,
+      mimeType: finalized.mimeType,
+      sizeBytes: finalized.sizeBytes,
+      status: job.status,
+      stage: job.stage,
+      progress: job.progress,
+    });
+  });
+
+  // Poll async video analysis or AI video enhancement job status
+  app.get('/api/videos/jobs/:jobId', requireAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const { jobId } = req.params;
+    if (!isValidId(jobId)) {
+      res.status(400).json({ error: 'Invalid job ID.' });
+      return;
     }
+    const job = videoJobs.get(jobId);
+    if (!job || job.userId !== uid) {
+      res.status(404).json({ error: 'Video job not found or expired. Please start again.' });
+      return;
+    }
+    res.json({
+      jobId: job.jobId,
+      type: job.type,
+      videoId: job.videoId,
+      originalName: job.originalName,
+      mimeType: job.mimeType,
+      sizeBytes: job.sizeBytes,
+      status: job.status,
+      stage: job.stage,
+      progress: job.progress,
+      analysis: job.analysis,
+      enhancedVideo: job.enhancedVideo,
+      error: job.error,
+    });
+  });
+
+  // Re-analyze an already-uploaded video without re-uploading it
+  app.post('/api/videos/:videoId/reanalyze', requireAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const { videoId } = req.params;
+    if (!isValidId(videoId)) {
+      res.status(400).json({ error: 'Invalid video ID.' });
+      return;
+    }
+    const video = db
+      .prepare(`SELECT * FROM uploaded_videos WHERE id = ? AND user_id = ?`)
+      .get(videoId, uid) as StoredVideo | undefined;
+    if (!video) {
+      res.status(404).json({ error: 'Uploaded video not found.' });
+      return;
+    }
+
+    let filePath: string;
+    try {
+      filePath = resolveConfinedPath(UPLOADS_DIR, video.stored_filename);
+      if (!fs.existsSync(filePath)) {
+        res.status(404).json({ error: 'Video file is no longer available on disk. Please upload again.' });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: 'Invalid video path.' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 160) : video.original_name;
+    const category = typeof body.category === 'string' && body.category.trim() ? body.category.trim().slice(0, 80) : 'General';
+    const language = typeof body.language === 'string' && body.language.trim() ? body.language.trim().slice(0, 64) : 'English';
+    const customInstructions =
+      typeof body.customInstructions === 'string' ? body.customInstructions.trim().slice(0, 1500) : '';
+
+    const job = startAsyncVideoAnalysisJob({
+      userId: uid,
+      videoId: video.id,
+      filePath,
+      originalName: video.original_name,
+      mimeType: video.mime_type,
+      sizeBytes: video.size_bytes,
+      title,
+      category,
+      language,
+      customInstructions,
+    });
+
+    res.status(202).json({
+      jobId: job.jobId,
+      videoId: video.id,
+      originalName: video.original_name,
+      mimeType: video.mime_type,
+      sizeBytes: video.size_bytes,
+      status: job.status,
+      stage: job.stage,
+      progress: job.progress,
+    });
+  });
+
+  // Real AI Self-Enhance for Video Title, Opening Hook, Description/Caption, Hashtags & CTA
+  app.post('/api/ai/enhance-video-kit', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const body = req.body as Record<string, unknown>;
+    const currentCaption = typeof body.currentCaption === 'string' ? body.currentCaption.trim() : '';
+    const currentTitle = typeof body.currentTitle === 'string' ? body.currentTitle.trim() : '';
+    if (!currentCaption && !currentTitle) {
+      res.status(400).json({ error: 'Analyze a video or enter a draft title/description first.' });
+      return;
+    }
+
+    const validGoals = new Set<CopyEnhancementGoal>([
+      'auto_optimize',
+      'viral_hook',
+      'saves_shares',
+      'human_tone',
+      'seo_discovery',
+    ]);
+    const requestedGoal = typeof body.goal === 'string' ? (body.goal as CopyEnhancementGoal) : 'auto_optimize';
+    const goal: CopyEnhancementGoal = validGoals.has(requestedGoal) ? requestedGoal : 'auto_optimize';
+
+    try {
+      const result = await enhanceVideoCopyWithGemini({
+        subject: typeof body.subject === 'string' ? body.subject.slice(0, 400) : 'Instagram Reel',
+        mainTopic: typeof body.mainTopic === 'string' ? body.mainTopic.slice(0, 300) : currentTitle || 'Reel Video',
+        speechSummary: typeof body.speechSummary === 'string' ? body.speechSummary.slice(0, 1500) : '',
+        visualScenes: Array.isArray(body.visualScenes)
+          ? body.visualScenes.filter((s): s is string => typeof s === 'string').slice(0, 12)
+          : [],
+        language: typeof body.language === 'string' && body.language.trim() ? body.language.trim().slice(0, 64) : 'English',
+        goal,
+        currentTitle: currentTitle.slice(0, 180),
+        currentHook: typeof body.currentHook === 'string' ? body.currentHook.trim().slice(0, 400) : '',
+        currentCaption: currentCaption.slice(0, 2200),
+        currentHashtags: Array.isArray(body.currentHashtags)
+          ? body.currentHashtags.filter((h): h is string => typeof h === 'string').slice(0, 30)
+          : [],
+        currentCta: typeof body.currentCta === 'string' ? body.currentCta.trim().slice(0, 300) : '',
+      });
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'AI copy enhancement failed.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // Real FFmpeg AI Self-Enhance Video (color/exposure/clarity + -14 LUFS Instagram audio mastering)
+  app.post('/api/videos/:videoId/enhance', requireAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const { videoId } = req.params;
+    if (!isValidId(videoId)) {
+      res.status(400).json({ error: 'Invalid video ID.' });
+      return;
+    }
+
+    const video = db
+      .prepare(`SELECT * FROM uploaded_videos WHERE id = ? AND user_id = ?`)
+      .get(videoId, uid) as StoredVideo | undefined;
+    if (!video) {
+      res.status(404).json({ error: 'Uploaded video not found.' });
+      return;
+    }
+
+    let inputPath: string;
+    try {
+      inputPath = resolveConfinedPath(UPLOADS_DIR, video.stored_filename);
+      if (!fs.existsSync(inputPath)) {
+        res.status(404).json({ error: 'Source video file missing from server storage.' });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: 'Invalid video path.' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const presetConfig = getEnhancementPresetConfig(typeof body.preset === 'string' ? body.preset : 'auto_balanced');
+
+    pruneExpiredVideoJobs();
+    const jobId = `venh_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    const enhancedVideoId = `vid_enh_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const storedFilename = `${enhancedVideoId}.mp4`;
+    const outputPath = resolveConfinedPath(UPLOADS_DIR, storedFilename);
+
+    const job: AsyncVideoJob = {
+      jobId,
+      type: 'enhance',
+      userId: uid,
+      videoId: video.id,
+      originalName: video.original_name,
+      mimeType: 'video/mp4',
+      sizeBytes: video.size_bytes,
+      status: 'processing',
+      stage: `Applying ${presetConfig.label} visual & audio mastering...`,
+      progress: 25,
+      updatedAt: Date.now(),
+    };
+    videoJobs.set(jobId, job);
+
+    void (async () => {
+      try {
+        const result = await enhanceVideoWithFfmpeg({
+          inputPath,
+          outputPath,
+          preset: presetConfig.id,
+        });
+
+        const enhancedOriginalName = `${video.original_name.replace(/\.[^/.]+$/, '')}_enhanced.mp4`.slice(0, 255);
+        db.prepare(
+          `INSERT INTO uploaded_videos (id, user_id, original_name, stored_filename, mime_type, size_bytes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        ).run(enhancedVideoId, uid, enhancedOriginalName, storedFilename, 'video/mp4', result.sizeBytes, Date.now());
+
+        const { exp, sig } = signMediaUrlToken(enhancedVideoId, 7200);
+        const signedUrl = `/api/media/stream/${encodeURIComponent(enhancedVideoId)}?exp=${exp}&sig=${encodeURIComponent(sig)}`;
+
+        job.enhancedVideo = {
+          enhancedVideoId,
+          previewUrl: signedUrl,
+          downloadUrl: signedUrl,
+          sizeBytes: result.sizeBytes,
+          presetId: result.presetUsed.id,
+          presetLabel: result.presetUsed.label,
+          presetSummary: result.presetUsed.summary,
+        };
+        job.status = 'completed';
+        job.stage = 'AI-enhanced video ready for preview, download & publishing.';
+        job.progress = 100;
+        job.updatedAt = Date.now();
+      } catch (err) {
+        job.status = 'failed';
+        job.error = err instanceof Error ? err.message : 'Video enhancement failed.';
+        job.stage = 'Enhancement failed.';
+        job.updatedAt = Date.now();
+      }
+    })();
+
+    res.status(202).json({
+      jobId: job.jobId,
+      videoId: video.id,
+      status: job.status,
+      stage: job.stage,
+      progress: job.progress,
+    });
   });
 
   app.delete('/api/videos/upload/:uploadId', requireAuth, async (req: AuthenticatedRequest, res) => {

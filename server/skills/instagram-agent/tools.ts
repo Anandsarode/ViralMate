@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const DATA_DIR = path.resolve(process.cwd(), 'server/skills/instagram-agent/data');
+const DATA_DIR = path.resolve(process.cwd(), 'server/skills/instagram-agent/assets');
 
 export interface HookFormula {
   id: number;

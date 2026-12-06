@@ -254,12 +254,12 @@ export function validateReelSubmission(input: ReelValidationInput): ReelValidati
     errors.push(`Instagram allows a maximum of 30 hashtags per post (${cleanTags.length} provided).`);
   }
 
-  const allowedMimes = ['video/mp4', 'video/quicktime', 'video/webm', 'video/x-m4v'];
+  const allowedMimes = ['video/mp4', 'video/quicktime', 'video/webm', 'video/x-m4v', 'video/3gpp', 'video/mpeg'];
   if (input.mimeType && !allowedMimes.includes(input.mimeType)) {
     errors.push('Unsupported video format. Meta Reels requires MP4 or MOV (QuickTime).');
   }
-  if (input.mimeType === 'video/webm') {
-    warnings.push('WebM works for Gemini analysis, but Meta Reels publishing requires MP4 (H.264/AAC) or MOV.');
+  if (input.mimeType && input.mimeType !== 'video/mp4' && input.mimeType !== 'video/quicktime') {
+    warnings.push('This format works for Gemini analysis, and AI Self-Enhance exports an Instagram-ready MP4 (H.264/AAC).');
   }
 
   if (typeof input.fileSizeBytes === 'number') {

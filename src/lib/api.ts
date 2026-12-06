@@ -118,9 +118,53 @@ export interface VideoUploadProgress {
   percent: number;
   uploadedBytes: number;
   totalBytes: number;
+  stage?: string;
 }
 
-export async function apiChunkedVideoAnalyze<T>(
+export interface VideoJobPollResponse<TAnalysis = unknown> {
+  jobId: string;
+  type: 'analyze' | 'enhance';
+  videoId: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  status: 'processing' | 'completed' | 'failed';
+  stage: string;
+  progress: number;
+  analysis?: TAnalysis;
+  enhancedVideo?: {
+    enhancedVideoId: string;
+    previewUrl: string;
+    downloadUrl: string;
+    sizeBytes: number;
+    presetId: string;
+    presetLabel: string;
+    presetSummary: string;
+  };
+  error?: string;
+}
+
+export async function pollVideoJob<TAnalysis = unknown>(
+  jobId: string,
+  onUpdate?: (job: VideoJobPollResponse<TAnalysis>) => void,
+  timeoutMs = 240_000
+): Promise<VideoJobPollResponse<TAnalysis>> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const job = await apiJson<VideoJobPollResponse<TAnalysis>>(`/api/videos/jobs/${encodeURIComponent(jobId)}`);
+    onUpdate?.(job);
+    if (job.status === 'completed') {
+      return job;
+    }
+    if (job.status === 'failed') {
+      throw new Error(job.error || 'Video processing job failed.');
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  throw new Error('Video processing timed out. Please try again with a shorter or compressed clip.');
+}
+
+export async function apiChunkedVideoAnalyze<TAnalysis>(
   file: File,
   metadata: {
     title: string;
@@ -129,7 +173,13 @@ export async function apiChunkedVideoAnalyze<T>(
     customInstructions: string;
   },
   onProgress?: (progress: VideoUploadProgress) => void
-): Promise<T> {
+): Promise<{
+  videoId: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  analysis: TAnalysis;
+}> {
   const initRes = await apiJson<{
     uploadId: string;
     chunkSize: number;
@@ -148,8 +198,15 @@ export async function apiChunkedVideoAnalyze<T>(
   const totalBytes = file.size;
   let offset = 0;
   let chunkIndex = 0;
+  let uploadFinalized = false;
 
-  onProgress?.({ phase: 'uploading', percent: 0, uploadedBytes: 0, totalBytes });
+  onProgress?.({
+    phase: 'uploading',
+    percent: 0,
+    uploadedBytes: 0,
+    totalBytes,
+    stage: 'Uploading video in secure 4 MB chunks...',
+  });
 
   try {
     while (offset < totalBytes) {
@@ -194,25 +251,76 @@ export async function apiChunkedVideoAnalyze<T>(
         percent: Math.min(100, Math.round((offset / totalBytes) * 100)),
         uploadedBytes: offset,
         totalBytes,
+        stage: 'Uploading video in secure 4 MB chunks...',
       });
     }
 
     onProgress?.({
       phase: 'analyzing',
-      percent: 100,
+      percent: 10,
       uploadedBytes: totalBytes,
       totalBytes,
+      stage: 'Preparing video stream for AI visual & audio inspection...',
     });
 
-    return await apiJson<T>(`/api/videos/upload/${encodeURIComponent(uploadId)}/complete`, {
+    const completeRes = await apiJson<{
+      jobId?: string;
+      videoId: string;
+      originalName: string;
+      mimeType: string;
+      sizeBytes: number;
+      analysis?: TAnalysis;
+      stage?: string;
+      progress?: number;
+    }>(`/api/videos/upload/${encodeURIComponent(uploadId)}/complete`, {
       method: 'POST',
       body: metadata,
     });
-  } catch (err) {
-    // Best-effort cleanup of incomplete upload session
-    apiJson(`/api/videos/upload/${encodeURIComponent(uploadId)}`, { method: 'DELETE' }).catch(() => {
-      // Ignore abort errors
+
+    uploadFinalized = true;
+
+    if (completeRes.analysis) {
+      return {
+        videoId: completeRes.videoId,
+        originalName: completeRes.originalName,
+        mimeType: completeRes.mimeType,
+        sizeBytes: completeRes.sizeBytes,
+        analysis: completeRes.analysis,
+      };
+    }
+
+    if (!completeRes.jobId) {
+      throw new Error('Server did not return a video analysis job ID.');
+    }
+
+    const completedJob = await pollVideoJob<TAnalysis>(completeRes.jobId, (job) => {
+      onProgress?.({
+        phase: 'analyzing',
+        percent: Math.max(10, job.progress || 20),
+        uploadedBytes: totalBytes,
+        totalBytes,
+        stage: job.stage,
+      });
     });
+
+    if (!completedJob.analysis) {
+      throw new Error('Video analysis finished without returning metadata.');
+    }
+
+    return {
+      videoId: completedJob.videoId,
+      originalName: completedJob.originalName,
+      mimeType: completedJob.mimeType,
+      sizeBytes: completedJob.sizeBytes,
+      analysis: completedJob.analysis,
+    };
+  } catch (err) {
+    if (!uploadFinalized) {
+      // Best-effort cleanup of incomplete upload session
+      apiJson(`/api/videos/upload/${encodeURIComponent(uploadId)}`, { method: 'DELETE' }).catch(() => {
+        // Ignore abort errors
+      });
+    }
     throw err;
   }
 }

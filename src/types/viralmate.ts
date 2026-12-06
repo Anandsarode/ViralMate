@@ -77,6 +77,22 @@ export interface AccountAnalyticsState {
   syncedAt: string;
 }
 
+export type VideoEnhancementPresetId =
+  | 'auto_balanced'
+  | 'cinematic_punch'
+  | 'bright_clean'
+  | 'crisp_voice';
+
+export interface VideoEnhancementPlan {
+  overallQualityScore: number;
+  hookStrengthScore: number;
+  visualEnhancements: string[];
+  audioEnhancements: string[];
+  pacingAndRetentionFixes: string[];
+  recommendedPreset: VideoEnhancementPresetId;
+  presetReason: string;
+}
+
 export interface VideoAnalysisOutput {
   subject: string;
   mainTopic: string;
@@ -88,12 +104,33 @@ export interface VideoAnalysisOutput {
   contentCategory: string;
   reelTitle: string;
   openingHook: string;
+  description?: string;
   caption: string;
   hashtags: string[];
   keywords: string[];
   cta: string;
   coverRecommendation: string;
   alternativeCaptions: string[];
+  videoEnhancementPlan?: VideoEnhancementPlan;
+}
+
+export interface CopySelfEnhanceOutput {
+  reelTitle: string;
+  openingHook: string;
+  caption: string;
+  hashtags: string[];
+  cta: string;
+  improvementsApplied: string[];
+  beforeMetrics: {
+    hookScore: number;
+    humanScore: number;
+    captionIssues: number;
+  };
+  afterMetrics: {
+    hookScore: number;
+    humanScore: number;
+    captionIssues: number;
+  };
 }
 
 export interface GroundedSource {

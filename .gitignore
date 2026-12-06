@@ -13,8 +13,8 @@ dist-ssr
 *.local
 
 # Runtime server storage & uploads
-data/
-uploads/
+/data/
+/uploads/
 .playwright-cli/
 
 # Editor directories and files
