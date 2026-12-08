@@ -24,6 +24,7 @@ export function OverviewView() {
     trendReports,
     preferences,
     setActiveSection,
+    openFacelessWithTopic,
     syncInstagramInsights,
     syncingInstagram,
   } = useWorkspace();
@@ -220,6 +221,13 @@ export function OverviewView() {
                 >
                   Upload Video to Studio
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('faceless')}
+                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                >
+                  Create Faceless Short
+                </button>
               </div>
             </div>
           )}
@@ -341,9 +349,18 @@ export function OverviewView() {
                       {t.freshness} · {t.growthOpportunity}
                     </span>
                   </div>
-                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
-                    {t.whyTrending}
-                  </p>
+                  <div className="mt-1 flex items-center justify-between gap-3">
+                    <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 flex-1">
+                      {t.whyTrending}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => openFacelessWithTopic(t.suggestedReelIdea || t.trendName)}
+                      className="text-xs font-semibold text-rose-600 dark:text-rose-400 hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Make Short
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

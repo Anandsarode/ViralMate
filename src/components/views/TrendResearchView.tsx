@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BookmarkPlus, ExternalLink, Search } from 'lucide-react';
+import { BookmarkPlus, Clapperboard, ExternalLink, Search } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { apiJson } from '../../lib/api';
@@ -7,7 +7,16 @@ import { auth, db, handleFirestoreError, OperationType } from '../../lib/firebas
 import type { GroundedSource, TrendItem } from '../../types/viralmate';
 
 export function TrendResearchView() {
-  const { user, firestoreStatus, signInWithGoogle, preferences, trendReports, saveTrendReport, pushToast } = useWorkspace();
+  const {
+    user,
+    firestoreStatus,
+    signInWithGoogle,
+    preferences,
+    trendReports,
+    saveTrendReport,
+    pushToast,
+    openFacelessWithTopic,
+  } = useWorkspace();
 
   const [country, setCountry] = useState(preferences.defaultCountry);
   const [niche, setNiche] = useState(preferences.defaultNiche);
@@ -332,6 +341,16 @@ export function TrendResearchView() {
                       </button>
                     </div>
                   )}
+                  <div className="pt-2 flex items-center justify-end border-t border-slate-100 dark:border-slate-800/80">
+                    <button
+                      type="button"
+                      onClick={() => openFacelessWithTopic(trend.suggestedReelIdea || trend.trendName)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
+                    >
+                      <Clapperboard className="w-3.5 h-3.5" />
+                      <span>Turn into Faceless Short</span>
+                    </button>
+                  </div>
                 </div>
               </article>
             ))}

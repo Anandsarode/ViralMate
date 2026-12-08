@@ -7,6 +7,7 @@ import { BestTimeView } from './components/views/BestTimeView';
 import { CompetitorAnalysisView } from './components/views/CompetitorAnalysisView';
 import { ConnectInstagramView } from './components/views/ConnectInstagramView';
 import { ContentCalendarView } from './components/views/ContentCalendarView';
+import { FacelessShortsView } from './components/views/FacelessShortsView';
 import { GrowthAssistantView } from './components/views/GrowthAssistantView';
 import { OverviewView } from './components/views/OverviewView';
 import { SettingsView } from './components/views/SettingsView';
@@ -24,6 +25,8 @@ function WorkspaceRouter() {
       return <ConnectInstagramView />;
     case 'studio':
       return <VideoStudioView />;
+    case 'faceless':
+      return <FacelessShortsView />;
     case 'agents':
       return <AgentSuiteView />;
     case 'trends':

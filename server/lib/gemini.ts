@@ -146,21 +146,23 @@ export async function generateContentResilient(
   };
 
   const allowSearchNow = Boolean(options.useGoogleSearch) && Date.now() >= searchQuotaCooldownUntil;
-  const attempts: Array<{ model: string; withSearch: boolean }> = allowSearchNow
+  const attempts: Array<{ model: string; withSearch: boolean; delayMs: number }> = allowSearchNow
     ? [
-        { model: PRIMARY_MODEL, withSearch: true },
-        { model: PRIMARY_MODEL, withSearch: false },
-        { model: FALLBACK_MODEL, withSearch: false },
+        { model: PRIMARY_MODEL, withSearch: true, delayMs: 350 },
+        { model: PRIMARY_MODEL, withSearch: false, delayMs: 650 },
+        { model: FALLBACK_MODEL, withSearch: false, delayMs: 900 },
+        { model: FALLBACK_MODEL, withSearch: false, delayMs: 0 },
       ]
     : [
-        { model: PRIMARY_MODEL, withSearch: false },
-        { model: FALLBACK_MODEL, withSearch: false },
+        { model: PRIMARY_MODEL, withSearch: false, delayMs: 500 },
+        { model: FALLBACK_MODEL, withSearch: false, delayMs: 900 },
+        { model: FALLBACK_MODEL, withSearch: false, delayMs: 0 },
       ];
 
   let lastError: unknown = null;
 
   for (let i = 0; i < attempts.length; i++) {
-    const { model, withSearch } = attempts[i];
+    const { model, withSearch, delayMs } = attempts[i];
     try {
       const response = await ai.models.generateContent({
         model,
@@ -189,8 +191,8 @@ export async function generateContentResilient(
         throw new Error(formatGeminiError(err));
       }
 
-      if (transient && i < attempts.length - 1) {
-        await new Promise((r) => setTimeout(r, 300));
+      if (transient && delayMs > 0 && i < attempts.length - 1) {
+        await new Promise((r) => setTimeout(r, delayMs));
       }
     }
   }

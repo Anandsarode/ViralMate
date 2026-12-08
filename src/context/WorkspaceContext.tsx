@@ -89,6 +89,9 @@ interface WorkspaceContextValue {
   toasts: ToastItem[];
   pushToast: (tone: ToastItem['tone'], message: string) => void;
   dismissToast: (id: string) => void;
+  facelessTopicDraft: string;
+  setFacelessTopicDraft: (topic: string) => void;
+  openFacelessWithTopic: (topic: string) => void;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -116,6 +119,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [publishingLogs, setPublishingLogs] = useState<PublishingLogRecord[]>([]);
   const [syncingInstagram, setSyncingInstagram] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [facelessTopicDraft, setFacelessTopicDraft] = useState('');
+
+  const openFacelessWithTopic = useCallback((topic: string) => {
+    setFacelessTopicDraft(topic);
+    setActiveSection('faceless');
+  }, []);
 
   const pushToast = useCallback((tone: ToastItem['tone'], message: string) => {
     const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -783,6 +792,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         toasts,
         pushToast,
         dismissToast,
+        facelessTopicDraft,
+        setFacelessTopicDraft,
+        openFacelessWithTopic,
       }}
     >
       {children}

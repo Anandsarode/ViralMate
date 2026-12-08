@@ -105,6 +105,30 @@ db.exec(`
     created_at INTEGER NOT NULL,
     completed_at INTEGER
   );
+
+  CREATE TABLE IF NOT EXISTS faceless_projects (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    style TEXT NOT NULL,
+    voice_id TEXT NOT NULL DEFAULT 'Charon',
+    voice_mode TEXT NOT NULL DEFAULT 'ai',
+    voice_recording_filename TEXT,
+    music_mode TEXT NOT NULL DEFAULT 'built-in',
+    speed REAL NOT NULL DEFAULT 1.0,
+    language TEXT NOT NULL DEFAULT 'English',
+    end_handle TEXT NOT NULL DEFAULT '',
+    script_json TEXT NOT NULL DEFAULT '[]',
+    timing_json TEXT NOT NULL DEFAULT '{}',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    video_id TEXT,
+    contact_sheet_filename TEXT,
+    status TEXT NOT NULL DEFAULT 'draft',
+    error_message TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
 `);
 
 export interface StoredIgAccount {
@@ -193,6 +217,30 @@ export interface StoredAgentRun {
   error_message: string | null;
   created_at: number;
   completed_at: number | null;
+}
+
+export interface StoredFacelessProject {
+  id: string;
+  user_id: string;
+  title: string;
+  topic: string;
+  style: string;
+  voice_id: string;
+  voice_mode: 'ai' | 'recording' | 'captions-only';
+  voice_recording_filename: string | null;
+  music_mode: 'built-in' | 'none';
+  speed: number;
+  language: string;
+  end_handle: string;
+  script_json: string;
+  timing_json: string;
+  metadata_json: string;
+  video_id: string | null;
+  contact_sheet_filename: string | null;
+  status: 'draft' | 'rendering' | 'ready' | 'failed';
+  error_message: string | null;
+  created_at: number;
+  updated_at: number;
 }
 
 export function addPublishingLog(entry: Omit<StoredPublishingLog, 'id' | 'created_at'>): void {

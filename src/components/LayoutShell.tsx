@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   BarChart3,
   Calendar,
+  Clapperboard,
   Clock,
   Cpu,
   Database,
@@ -34,6 +35,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'connect', label: 'Connect Instagram', icon: Instagram },
   { id: 'studio', label: 'AI Video Studio', icon: Film },
+  { id: 'faceless', label: 'Faceless Shorts', icon: Clapperboard },
   { id: 'agents', label: 'Autonomous Agents', icon: Cpu },
   { id: 'trends', label: 'Trend Research', icon: TrendingUp },
   { id: 'algorithm', label: 'Algorithm Insights', icon: BarChart3 },

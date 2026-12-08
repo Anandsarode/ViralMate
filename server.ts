@@ -12,6 +12,7 @@ import {
   UPLOADS_DIR,
   type StoredAgentConfig,
   type StoredAgentRun,
+  type StoredFacelessProject,
   type StoredIgAccount,
   type StoredPublishingLog,
   type StoredScheduledJob,
@@ -81,6 +82,30 @@ import {
   verifyMediaUrlToken,
   verifyOAuthState,
 } from './server/lib/security';
+import {
+  estimateFacelessTiming,
+  FACELESS_STYLES,
+  FACELESS_VOICES,
+  recommendFacelessStyle,
+  type FacelessVoiceId,
+} from './server/skills/faceless-shorts/timing';
+import {
+  generateFacelessScriptWithGemini,
+  type FacelessScriptMetadata,
+} from './server/skills/faceless-shorts/scriptGenerator';
+import {
+  mixNarrationWithMusic,
+  processUserRecordingAudio,
+  synthesizeFacelessNarration,
+} from './server/skills/faceless-shorts/voice';
+import { renderFacelessShortMp4 } from './server/skills/faceless-shorts/renderer';
+import type {
+  FacelessRenderPayload,
+  FacelessScriptLine,
+  FacelessStyleId,
+  FacelessTimedLine,
+  FacelessWordTiming,
+} from './shared/facelessCanvasEngine';
 
 const PORT = Number(process.env.PORT || 3000);
 
@@ -103,6 +128,45 @@ const uploadMiddleware = multer({
   fileFilter: (_req, file, cb) => {
     if (!ALLOWED_VIDEO_MIMES.has(file.mimetype)) {
       cb(new Error('Unsupported video format. Upload MP4, MOV (QuickTime), or WebM video files.'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/aac',
+  'audio/webm',
+  'audio/ogg',
+]);
+
+const voiceUploadStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    cb(null, UPLOADS_DIR);
+  },
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '') || '.wav';
+    const safeExt = ['.mp3', '.wav', '.m4a', '.webm', '.ogg', '.aac'].includes(ext) ? ext : '.wav';
+    cb(null, `voice_${Date.now()}_${crypto.randomBytes(6).toString('hex')}${safeExt}`);
+  },
+});
+
+const voiceUploadMiddleware = multer({
+  storage: voiceUploadStorage,
+  limits: {
+    fileSize: 25 * 1024 * 1024, // 25 MB max audio upload
+  },
+  fileFilter: (_req, file, cb) => {
+    if (!ALLOWED_AUDIO_MIMES.has(file.mimetype) && !file.mimetype.startsWith('audio/')) {
+      cb(new Error('Unsupported audio format. Upload WAV, MP3, M4A, OGG, or WebM voice recordings.'));
       return;
     }
     cb(null, true);
@@ -195,6 +259,87 @@ async function createServer() {
         });
       } finally {
         await fs.promises.unlink(tmpClip).catch(() => {});
+      }
+      return;
+    }
+    if (req.query.check === 'faceless') {
+      const ip = req.ip || req.socket.remoteAddress || '';
+      const isLoopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+      if (!isLoopback) {
+        res.status(403).json({ error: 'Local diagnostic check only.' });
+        return;
+      }
+      const started = Date.now();
+      const tmpDir = path.join('/tmp', `vm_faceless_probe_${Date.now()}`);
+      const ttsWav = path.join(tmpDir, 'tts.wav');
+      const mixedWav = path.join(tmpDir, 'mixed.wav');
+      const outMp4 = path.join(tmpDir, 'short.mp4');
+      const outSheet = path.join(tmpDir, 'sheet.jpg');
+      try {
+        await fs.promises.mkdir(tmpDir, { recursive: true });
+        const generated = await generateFacelessScriptWithGemini({
+          topic: 'What happens to your body if you stop sleeping for 24 hours',
+          style: 'deep-dive',
+          targetDurationSec: 20,
+          language: 'English',
+        });
+        const sampleLines = generated.lines.slice(0, 2);
+        const narrated = await synthesizeFacelessNarration({
+          lines: sampleLines,
+          voice: generated.recommendedVoice,
+          lead: 0.25,
+          gap: 0.2,
+          outro: 0.4,
+          outputWavPath: ttsWav,
+        });
+        await mixNarrationWithMusic({
+          narrationWavPath: narrated.wavPath,
+          durationSec: narrated.duration,
+          style: generated.style,
+          musicMode: 'built-in',
+          outputWavPath: mixedWav,
+        });
+        const rendered = await renderFacelessShortMp4({
+          payload: {
+            title: generated.title,
+            style: generated.style,
+            duration: narrated.duration,
+            endHandle: '@viralmate',
+            lines: sampleLines,
+            timedLines: narrated.timedLines,
+            words: narrated.words,
+          },
+          mixedAudioWavPath: mixedWav,
+          outputMp4Path: outMp4,
+          contactSheetPath: outSheet,
+          fps: 12,
+        });
+        const sheetStat = await fs.promises.stat(outSheet);
+        res.json({
+          ...base,
+          facelessProbe: {
+            ok: rendered.sizeBytes > 10_000 && sheetStat.size > 5_000,
+            durationMs: Date.now() - started,
+            title: generated.title,
+            style: generated.style,
+            generatedCuts: generated.lines.length,
+            renderedDurationSec: rendered.durationSec,
+            mp4Bytes: rendered.sizeBytes,
+            contactSheetBytes: sheetStat.size,
+            framesRendered: rendered.framesRendered,
+          },
+        });
+      } catch (err) {
+        res.json({
+          ...base,
+          facelessProbe: {
+            ok: false,
+            durationMs: Date.now() - started,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        });
+      } finally {
+        await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
       }
       return;
     }
@@ -613,6 +758,10 @@ async function createServer() {
         return;
       }
       res.setHeader('Content-Type', video.mime_type);
+      if (req.query.download === '1') {
+        const cleanDownloadName = (video.original_name || 'short.mp4').replace(/[^a-zA-Z0-9._-]/g, '_');
+        res.setHeader('Content-Disposition', `attachment; filename="${cleanDownloadName}"`);
+      }
       res.sendFile(fullPath);
     } catch {
       res.status(403).json({ error: 'Invalid media path.' });
@@ -1707,14 +1856,755 @@ async function createServer() {
     }
   });
 
+  // =========================================================================
+  // FACELESS SHORTS STUDIO (6 visual styles, Gemini Script, Gemini 3.8 TTS,
+  // Own-Recording Sync, Headless Chrome + FFmpeg 9:16 MP4, QA Contact Sheet)
+  // =========================================================================
+
+  interface FacelessRenderJobState {
+    jobId: string;
+    projectId: string;
+    userId: string;
+    status: 'processing' | 'completed' | 'failed';
+    stage: string;
+    progress: number;
+    videoId?: string;
+    previewUrl?: string;
+    downloadUrl?: string;
+    contactSheetUrl?: string;
+    durationSec?: number;
+    sizeBytes?: number;
+    timing?: {
+      duration: number;
+      estimated: boolean;
+      lines: FacelessTimedLine[];
+      words: FacelessWordTiming[];
+    };
+    error?: string;
+    updatedAt: number;
+  }
+
+  const facelessJobs = new Map<string, FacelessRenderJobState>();
+
+  function serializeFacelessProject(row: StoredFacelessProject) {
+    let lines: FacelessScriptLine[] = [];
+    let timing: {
+      duration: number;
+      estimated: boolean;
+      lines: FacelessTimedLine[];
+      words: FacelessWordTiming[];
+    } = { duration: 0, estimated: true, lines: [], words: [] };
+    let metadata: FacelessScriptMetadata = {
+      reelTitle: row.title,
+      openingHook: '',
+      description: '',
+      hashtags: [],
+      youtubeTags: [],
+      sources: [],
+    };
+    try {
+      lines = JSON.parse(row.script_json || '[]') as FacelessScriptLine[];
+    } catch {
+      lines = [];
+    }
+    try {
+      const parsedTiming = JSON.parse(row.timing_json || '{}');
+      if (parsedTiming && Array.isArray(parsedTiming.lines)) {
+        timing = parsedTiming;
+      }
+    } catch {
+      // keep default
+    }
+    try {
+      const parsedMeta = JSON.parse(row.metadata_json || '{}');
+      if (parsedMeta && typeof parsedMeta === 'object') {
+        metadata = { ...metadata, ...parsedMeta };
+      }
+    } catch {
+      // keep default
+    }
+
+    let previewUrl: string | null = null;
+    let downloadUrl: string | null = null;
+    if (row.video_id) {
+      const token = signMediaUrlToken(row.video_id, 6 * 3600);
+      previewUrl = `/api/media/stream/${row.video_id}?exp=${token.exp}&sig=${token.sig}`;
+      downloadUrl = `/api/media/stream/${row.video_id}?exp=${token.exp}&sig=${token.sig}&download=1`;
+    }
+
+    let contactSheetUrl: string | null = null;
+    if (row.contact_sheet_filename) {
+      const sheetToken = signMediaUrlToken(`sheet_${row.id}`, 6 * 3600);
+      contactSheetUrl = `/api/faceless/sheet/${row.id}?exp=${sheetToken.exp}&sig=${sheetToken.sig}`;
+    }
+
+    return {
+      id: row.id,
+      title: row.title,
+      topic: row.topic,
+      style: row.style as FacelessStyleId,
+      voiceId: row.voice_id as FacelessVoiceId,
+      voiceMode: row.voice_mode,
+      hasVoiceRecording: Boolean(row.voice_recording_filename),
+      musicMode: row.music_mode,
+      speed: row.speed,
+      language: row.language,
+      endHandle: row.end_handle,
+      lines,
+      timing,
+      metadata,
+      videoId: row.video_id,
+      previewUrl,
+      downloadUrl,
+      contactSheetUrl,
+      status: row.status,
+      errorMessage: row.error_message,
+      createdAt: new Date(row.created_at).toISOString(),
+      updatedAt: new Date(row.updated_at).toISOString(),
+    };
+  }
+
+  app.get('/api/faceless/catalog', (_req, res) => {
+    res.json({
+      styles: FACELESS_STYLES,
+      voices: FACELESS_VOICES,
+    });
+  });
+
+  app.get('/api/faceless/projects', requireAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const rows = db
+      .prepare(`SELECT * FROM faceless_projects WHERE user_id = ? ORDER BY updated_at DESC LIMIT 30`)
+      .all(uid) as StoredFacelessProject[];
+    res.json({
+      projects: rows.map(serializeFacelessProject),
+    });
+  });
+
+  app.post('/api/faceless/generate-script', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const body = req.body as {
+      projectId?: string;
+      topic?: string;
+      style?: FacelessStyleId;
+      targetDurationSec?: number;
+      language?: string;
+      endHandle?: string;
+      customNotes?: string;
+      voiceId?: FacelessVoiceId;
+      voiceMode?: 'ai' | 'recording' | 'captions-only';
+      musicMode?: 'built-in' | 'none';
+      speed?: number;
+    };
+
+    const topic = String(body.topic || '').trim();
+    if (!topic) {
+      res.status(400).json({ error: 'Enter a topic for your Faceless Short.' });
+      return;
+    }
+
+    try {
+      const style = body.style && FACELESS_STYLES.some((s) => s.id === body.style)
+        ? body.style
+        : recommendFacelessStyle(topic);
+      const speed = typeof body.speed === 'number' && body.speed >= 0.8 && body.speed <= 1.35 ? body.speed : 1.0;
+
+      const generated = await generateFacelessScriptWithGemini({
+        topic,
+        style,
+        targetDurationSec: Number(body.targetDurationSec) || 35,
+        language: body.language || 'English',
+        endHandle: body.endHandle || '',
+        customNotes: body.customNotes || '',
+        speed,
+      });
+
+      const voiceId: FacelessVoiceId =
+        body.voiceId && FACELESS_VOICES.some((v) => v.id === body.voiceId)
+          ? body.voiceId
+          : generated.recommendedVoice;
+      const voiceMode: 'ai' | 'recording' | 'captions-only' =
+        body.voiceMode === 'recording' || body.voiceMode === 'captions-only' ? body.voiceMode : 'ai';
+      const musicMode: 'built-in' | 'none' = body.musicMode === 'none' ? 'none' : 'built-in';
+
+      const now = Date.now();
+      const projectId =
+        body.projectId && isValidId(body.projectId)
+          ? body.projectId
+          : `fl_${now}_${crypto.randomBytes(5).toString('hex')}`;
+
+      const existing = db
+        .prepare(`SELECT * FROM faceless_projects WHERE id = ? AND user_id = ?`)
+        .get(projectId, uid) as StoredFacelessProject | undefined;
+
+      if (existing) {
+        db.prepare(
+          `UPDATE faceless_projects
+           SET title = ?, topic = ?, style = ?, voice_id = ?, voice_mode = ?, music_mode = ?,
+               speed = ?, language = ?, end_handle = ?, script_json = ?, timing_json = ?,
+               metadata_json = ?, status = 'draft', error_message = NULL, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+        ).run(
+          generated.title,
+          generated.topic,
+          generated.style,
+          voiceId,
+          voiceMode,
+          musicMode,
+          speed,
+          generated.language,
+          generated.endHandle,
+          JSON.stringify(generated.lines),
+          JSON.stringify(generated.previewTiming),
+          JSON.stringify(generated.metadata),
+          now,
+          projectId,
+          uid
+        );
+      } else {
+        db.prepare(
+          `INSERT INTO faceless_projects
+             (id, user_id, title, topic, style, voice_id, voice_mode, music_mode, speed, language,
+              end_handle, script_json, timing_json, metadata_json, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)`
+        ).run(
+          projectId,
+          uid,
+          generated.title,
+          generated.topic,
+          generated.style,
+          voiceId,
+          voiceMode,
+          musicMode,
+          speed,
+          generated.language,
+          generated.endHandle,
+          JSON.stringify(generated.lines),
+          JSON.stringify(generated.previewTiming),
+          JSON.stringify(generated.metadata),
+          now,
+          now
+        );
+      }
+
+      const saved = db
+        .prepare(`SELECT * FROM faceless_projects WHERE id = ? AND user_id = ?`)
+        .get(projectId, uid) as StoredFacelessProject;
+      res.json({ project: serializeFacelessProject(saved) });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to generate Faceless Short script.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.put('/api/faceless/projects/:projectId', requireAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const projectId = req.params.projectId;
+    if (!isValidId(projectId)) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+
+    const existing = db
+      .prepare(`SELECT * FROM faceless_projects WHERE id = ? AND user_id = ?`)
+      .get(projectId, uid) as StoredFacelessProject | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Faceless project not found.' });
+      return;
+    }
+
+    const body = req.body as {
+      title?: string;
+      style?: FacelessStyleId;
+      voiceId?: FacelessVoiceId;
+      voiceMode?: 'ai' | 'recording' | 'captions-only';
+      musicMode?: 'built-in' | 'none';
+      speed?: number;
+      endHandle?: string;
+      lines?: FacelessScriptLine[];
+      metadata?: Partial<FacelessScriptMetadata>;
+    };
+
+    const nextTitle = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 140) : existing.title;
+    const nextStyle =
+      body.style && FACELESS_STYLES.some((s) => s.id === body.style) ? body.style : (existing.style as FacelessStyleId);
+    const nextVoiceId =
+      body.voiceId && FACELESS_VOICES.some((v) => v.id === body.voiceId) ? body.voiceId : existing.voice_id;
+    const nextVoiceMode =
+      body.voiceMode === 'ai' || body.voiceMode === 'recording' || body.voiceMode === 'captions-only'
+        ? body.voiceMode
+        : existing.voice_mode;
+    const nextMusicMode = body.musicMode === 'built-in' || body.musicMode === 'none' ? body.musicMode : existing.music_mode;
+    const nextSpeed =
+      typeof body.speed === 'number' && body.speed >= 0.8 && body.speed <= 1.35 ? body.speed : existing.speed;
+    const nextEndHandle =
+      typeof body.endHandle === 'string' ? body.endHandle.trim().slice(0, 40) : existing.end_handle;
+
+    let nextLines: FacelessScriptLine[];
+    try {
+      nextLines = Array.isArray(body.lines) && body.lines.length > 0
+        ? body.lines.slice(0, 24)
+        : (JSON.parse(existing.script_json || '[]') as FacelessScriptLine[]);
+    } catch {
+      nextLines = [];
+    }
+
+    let prevMeta: FacelessScriptMetadata = {
+      reelTitle: nextTitle,
+      openingHook: '',
+      description: '',
+      hashtags: [],
+      youtubeTags: [],
+      sources: [],
+    };
+    try {
+      prevMeta = { ...prevMeta, ...JSON.parse(existing.metadata_json || '{}') };
+    } catch {
+      // ignore
+    }
+    const nextMeta = body.metadata ? { ...prevMeta, ...body.metadata } : prevMeta;
+
+    const recomputedTiming = estimateFacelessTiming({
+      lines: nextLines,
+      speed: nextSpeed,
+      lead: 0.4,
+      gap: 0.28,
+      outro: 0.9,
+    });
+
+    db.prepare(
+      `UPDATE faceless_projects
+       SET title = ?, style = ?, voice_id = ?, voice_mode = ?, music_mode = ?, speed = ?,
+           end_handle = ?, script_json = ?, timing_json = ?, metadata_json = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`
+    ).run(
+      nextTitle,
+      nextStyle,
+      nextVoiceId,
+      nextVoiceMode,
+      nextMusicMode,
+      nextSpeed,
+      nextEndHandle,
+      JSON.stringify(nextLines),
+      JSON.stringify(recomputedTiming),
+      JSON.stringify(nextMeta),
+      Date.now(),
+      projectId,
+      uid
+    );
+
+    const updated = db
+      .prepare(`SELECT * FROM faceless_projects WHERE id = ? AND user_id = ?`)
+      .get(projectId, uid) as StoredFacelessProject;
+    res.json({ project: serializeFacelessProject(updated) });
+  });
+
+  app.post(
+    '/api/faceless/projects/:projectId/voice-upload',
+    requireAuth,
+    (req: AuthenticatedRequest, res) => {
+      voiceUploadMiddleware.single('audio')(req, res, (uploadErr) => {
+        if (uploadErr) {
+          res.status(400).json({ error: uploadErr instanceof Error ? uploadErr.message : 'Audio upload failed.' });
+          return;
+        }
+        const uid = req.user!.uid;
+        const projectId = req.params.projectId;
+        if (!isValidId(projectId)) {
+          if (req.file) fs.promises.unlink(req.file.path).catch(() => {});
+          res.status(400).json({ error: 'Invalid project ID.' });
+          return;
+        }
+        const existing = db
+          .prepare(`SELECT * FROM faceless_projects WHERE id = ? AND user_id = ?`)
+          .get(projectId, uid) as StoredFacelessProject | undefined;
+        if (!existing || !req.file) {
+          if (req.file) fs.promises.unlink(req.file.path).catch(() => {});
+          res.status(404).json({ error: 'Faceless project or audio file not found.' });
+          return;
+        }
+
+        if (existing.voice_recording_filename) {
+          try {
+            const oldPath = resolveConfinedPath(UPLOADS_DIR, existing.voice_recording_filename);
+            fs.promises.unlink(oldPath).catch(() => {});
+          } catch {
+            // ignore
+          }
+        }
+
+        db.prepare(
+          `UPDATE faceless_projects SET voice_recording_filename = ?, voice_mode = 'recording', updated_at = ? WHERE id = ? AND user_id = ?`
+        ).run(req.file.filename, Date.now(), projectId, uid);
+
+        const updated = db
+          .prepare(`SELECT * FROM faceless_projects WHERE id = ? AND user_id = ?`)
+          .get(projectId, uid) as StoredFacelessProject;
+        res.json({ project: serializeFacelessProject(updated) });
+      });
+    }
+  );
+
+  app.post('/api/faceless/projects/:projectId/render', requireAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const projectId = req.params.projectId;
+    if (!isValidId(projectId)) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+
+    const project = db
+      .prepare(`SELECT * FROM faceless_projects WHERE id = ? AND user_id = ?`)
+      .get(projectId, uid) as StoredFacelessProject | undefined;
+    if (!project) {
+      res.status(404).json({ error: 'Faceless project not found.' });
+      return;
+    }
+
+    let lines: FacelessScriptLine[] = [];
+    try {
+      lines = JSON.parse(project.script_json || '[]') as FacelessScriptLine[];
+    } catch {
+      lines = [];
+    }
+    if (lines.length === 0) {
+      res.status(400).json({ error: 'Generate or add at least one script cut before rendering.' });
+      return;
+    }
+
+    if (project.voice_mode === 'recording' && !project.voice_recording_filename) {
+      res.status(400).json({ error: 'Upload your voiceover recording first, or switch to AI Voice / Captions Only.' });
+      return;
+    }
+
+    const jobId = `fljob_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    const jobState: FacelessRenderJobState = {
+      jobId,
+      projectId,
+      userId: uid,
+      status: 'processing',
+      stage: 'Starting Faceless Short production pipeline...',
+      progress: 5,
+      updatedAt: Date.now(),
+    };
+    facelessJobs.set(jobId, jobState);
+
+    db.prepare(`UPDATE faceless_projects SET status = 'rendering', error_message = NULL, updated_at = ? WHERE id = ?`).run(
+      Date.now(),
+      projectId
+    );
+
+    const setStage = (stage: string, progress: number) => {
+      jobState.stage = stage;
+      jobState.progress = progress;
+      jobState.updatedAt = Date.now();
+    };
+
+    // Execute real production pipeline asynchronously
+    (async () => {
+      const workDir = path.join('/tmp', `viralmate_faceless_${jobId}`);
+      const ttsWavPath = path.join(workDir, 'narration.wav');
+      const mixedWavPath = path.join(workDir, 'mixed.wav');
+
+      const mp4Filename = `faceless_${Date.now()}_${crypto.randomBytes(5).toString('hex')}.mp4`;
+      const sheetFilename = `sheet_${projectId}_${Date.now()}.jpg`;
+      const outputMp4Path = path.join(UPLOADS_DIR, mp4Filename);
+      const outputSheetPath = path.join(UPLOADS_DIR, sheetFilename);
+
+      try {
+        await fs.promises.mkdir(workDir, { recursive: true });
+
+        let narrationWavPath: string | undefined;
+        let finalTiming: {
+          duration: number;
+          estimated: boolean;
+          lines: FacelessTimedLine[];
+          words: FacelessWordTiming[];
+        };
+
+        if (project.voice_mode === 'ai') {
+          setStage('Recording real AI voiceover with Gemini 3.8 TTS...', 12);
+          const narrated = await synthesizeFacelessNarration({
+            lines,
+            voice: (project.voice_id as FacelessVoiceId) || 'Charon',
+            lead: 0.4,
+            gap: 0.28,
+            outro: 0.9,
+            outputWavPath: ttsWavPath,
+            onStage: setStage,
+          });
+          narrationWavPath = narrated.wavPath;
+          finalTiming = {
+            duration: narrated.duration,
+            estimated: false,
+            lines: narrated.timedLines,
+            words: narrated.words,
+          };
+        } else if (project.voice_mode === 'recording' && project.voice_recording_filename) {
+          setStage('Syncing your uploaded voice recording to script cuts...', 25);
+          const recPath = resolveConfinedPath(UPLOADS_DIR, project.voice_recording_filename);
+          const synced = await processUserRecordingAudio({
+            inputPath: recPath,
+            lines,
+            outputWavPath: ttsWavPath,
+            outro: 0.85,
+          });
+          narrationWavPath = synced.wavPath;
+          finalTiming = {
+            duration: synced.duration,
+            estimated: false,
+            lines: synced.timedLines,
+            words: synced.words,
+          };
+        } else {
+          setStage('Calculating captions-only pacing timeline...', 25);
+          finalTiming = estimateFacelessTiming({
+            lines,
+            speed: project.speed || 1.0,
+            lead: 0.4,
+            gap: 0.28,
+            outro: 0.9,
+          });
+        }
+
+        setStage(
+          project.music_mode === 'built-in'
+            ? 'Mixing style-matched ambient bed & normalizing audio (-14 LUFS)...'
+            : 'Normalizing audio stream (-14 LUFS)...',
+          48
+        );
+        await mixNarrationWithMusic({
+          narrationWavPath,
+          durationSec: finalTiming.duration,
+          style: project.style as FacelessStyleId,
+          musicMode: project.music_mode,
+          outputWavPath: mixedWavPath,
+        });
+
+        const renderPayload: FacelessRenderPayload = {
+          title: project.title,
+          style: project.style as FacelessStyleId,
+          duration: finalTiming.duration,
+          endHandle: project.end_handle || undefined,
+          lines,
+          timedLines: finalTiming.lines,
+          words: finalTiming.words,
+        };
+
+        const rendered = await renderFacelessShortMp4({
+          payload: renderPayload,
+          mixedAudioWavPath: mixedWavPath,
+          outputMp4Path,
+          contactSheetPath: outputSheetPath,
+          fps: 15,
+          onStage: setStage,
+        });
+
+        // Register rendered MP4 in uploaded_videos so it works directly with Publish Now & Content Calendar
+        const videoId = `vid_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+        const safeSlug = project.title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 48) || 'faceless-short';
+
+        db.prepare(
+          `INSERT INTO uploaded_videos (id, user_id, original_name, stored_filename, mime_type, size_bytes, created_at)
+           VALUES (?, ?, ?, ?, 'video/mp4', ?, ?)`
+        ).run(videoId, uid, `${safeSlug}.mp4`, mp4Filename, rendered.sizeBytes, Date.now());
+
+        // Remove older contact sheet if replacing
+        if (project.contact_sheet_filename) {
+          try {
+            const oldSheet = resolveConfinedPath(UPLOADS_DIR, project.contact_sheet_filename);
+            await fs.promises.unlink(oldSheet).catch(() => {});
+          } catch {
+            // ignore
+          }
+        }
+
+        db.prepare(
+          `UPDATE faceless_projects
+           SET timing_json = ?, video_id = ?, contact_sheet_filename = ?, status = 'ready',
+               error_message = NULL, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+        ).run(JSON.stringify(finalTiming), videoId, sheetFilename, Date.now(), projectId, uid);
+
+        addPublishingLog({
+          user_id: uid,
+          job_id: null,
+          action: 'faceless_render',
+          status: 'success',
+          http_status: 200,
+          message: `Rendered 9:16 Faceless Short "${project.title}" (${project.style}, ${rendered.durationSec.toFixed(1)}s, ${(rendered.sizeBytes / (1024 * 1024)).toFixed(2)} MB).`,
+        });
+
+        const mediaToken = signMediaUrlToken(videoId, 6 * 3600);
+        const sheetToken = signMediaUrlToken(`sheet_${projectId}`, 6 * 3600);
+
+        jobState.status = 'completed';
+        jobState.stage = '9:16 MP4 & QA Contact Sheet ready!';
+        jobState.progress = 100;
+        jobState.videoId = videoId;
+        jobState.previewUrl = `/api/media/stream/${videoId}?exp=${mediaToken.exp}&sig=${mediaToken.sig}`;
+        jobState.downloadUrl = `/api/media/stream/${videoId}?exp=${mediaToken.exp}&sig=${mediaToken.sig}&download=1`;
+        jobState.contactSheetUrl = `/api/faceless/sheet/${projectId}?exp=${sheetToken.exp}&sig=${sheetToken.sig}`;
+        jobState.durationSec = rendered.durationSec;
+        jobState.sizeBytes = rendered.sizeBytes;
+        jobState.timing = finalTiming;
+        jobState.updatedAt = Date.now();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Faceless Short rendering failed.';
+        jobState.status = 'failed';
+        jobState.stage = 'Render failed';
+        jobState.error = message;
+        jobState.updatedAt = Date.now();
+        db.prepare(
+          `UPDATE faceless_projects SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ? AND user_id = ?`
+        ).run(message.slice(0, 800), Date.now(), projectId, uid);
+        await fs.promises.unlink(outputMp4Path).catch(() => {});
+        await fs.promises.unlink(outputSheetPath).catch(() => {});
+      } finally {
+        await fs.promises.rm(workDir, { recursive: true, force: true }).catch(() => {});
+      }
+    })();
+
+    res.status(202).json({ jobId, status: 'processing' });
+  });
+
+  app.get('/api/faceless/jobs/:jobId', requireAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const job = facelessJobs.get(req.params.jobId);
+    if (!job || job.userId !== uid) {
+      res.status(404).json({ error: 'Render job not found or expired.' });
+      return;
+    }
+    res.json(job);
+  });
+
+  app.get('/api/faceless/sheet/:projectId', (req, res) => {
+    const projectId = req.params.projectId;
+    const exp = Number(req.query.exp);
+    const sig = typeof req.query.sig === 'string' ? req.query.sig : '';
+
+    if (!isValidId(projectId) || !verifyMediaUrlToken(`sheet_${projectId}`, exp, sig)) {
+      res.status(403).json({ error: 'Invalid or expired QA sheet signature.' });
+      return;
+    }
+
+    const project = db
+      .prepare(`SELECT contact_sheet_filename FROM faceless_projects WHERE id = ?`)
+      .get(projectId) as { contact_sheet_filename: string | null } | undefined;
+    if (!project?.contact_sheet_filename) {
+      res.status(404).json({ error: 'QA contact sheet not found.' });
+      return;
+    }
+
+    try {
+      const fullPath = resolveConfinedPath(UPLOADS_DIR, project.contact_sheet_filename);
+      if (!fs.existsSync(fullPath)) {
+        res.status(404).json({ error: 'QA contact sheet file missing.' });
+        return;
+      }
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.sendFile(fullPath);
+    } catch {
+      res.status(403).json({ error: 'Invalid sheet path.' });
+    }
+  });
+
+  app.delete('/api/faceless/projects/:projectId', requireAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const projectId = req.params.projectId;
+    if (!isValidId(projectId)) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+    const existing = db
+      .prepare(`SELECT * FROM faceless_projects WHERE id = ? AND user_id = ?`)
+      .get(projectId, uid) as StoredFacelessProject | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    if (existing.contact_sheet_filename) {
+      try {
+        fs.promises.unlink(resolveConfinedPath(UPLOADS_DIR, existing.contact_sheet_filename)).catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+    if (existing.voice_recording_filename) {
+      try {
+        fs.promises.unlink(resolveConfinedPath(UPLOADS_DIR, existing.voice_recording_filename)).catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+
+    db.prepare(`DELETE FROM faceless_projects WHERE id = ? AND user_id = ?`).run(projectId, uid);
+    res.json({ deleted: true });
+  });
+
   // Start background node-cron publishing & autonomous agent scheduler
   startPublishingScheduler();
 
   // Mount Vite in dev or static dist in production
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    // HMR is disabled in this environment; serve a clean WebSocket-free /@vite/client shim
+    // so Vite CSS injection (updateStyle/removeStyle) and import.meta.hot work with zero WS errors.
+    app.get('/@vite/client', (_req, res) => {
+      res.type('application/javascript; charset=utf-8').send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  }
+  style.textContent = content;
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (!url || (url[0] !== '.' && url[0] !== '/')) return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+    });
+
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

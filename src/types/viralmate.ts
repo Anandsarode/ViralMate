@@ -2,6 +2,7 @@ export type NavSection =
   | 'overview'
   | 'connect'
   | 'studio'
+  | 'faceless'
   | 'agents'
   | 'trends'
   | 'algorithm'
@@ -258,4 +259,80 @@ export interface DiagnosticCheck {
   label: string;
   ok: boolean;
   detail: string;
+}
+
+export interface FacelessStyleOption {
+  id: 'deep-dive' | 'night-file' | 'inside-out' | 'stick-story' | 'paper-atlas' | 'tall-tale';
+  name: string;
+  tagline: string;
+  bestFor: string;
+  durationRange: string;
+  aspectRatio: '9:16';
+  defaultVoice: 'Charon' | 'Puck' | 'Fenrir' | 'Kore' | 'Zephyr';
+  accentHex: string;
+}
+
+export interface FacelessVoiceOptionClient {
+  id: 'Charon' | 'Puck' | 'Fenrir' | 'Kore' | 'Zephyr';
+  label: string;
+  description: string;
+  stylePrompt: string;
+}
+
+export interface FacelessProjectRecord {
+  id: string;
+  title: string;
+  topic: string;
+  style: FacelessStyleOption['id'];
+  voiceId: FacelessVoiceOptionClient['id'];
+  voiceMode: 'ai' | 'recording' | 'captions-only';
+  hasVoiceRecording: boolean;
+  musicMode: 'built-in' | 'none';
+  speed: number;
+  language: string;
+  endHandle: string;
+  lines: Array<{
+    text: string;
+    caps: string;
+    gap?: number;
+    break?: boolean;
+    motif?:
+      | 'xray_body'
+      | 'brain_signal'
+      | 'heart_pulse'
+      | 'micro_cells'
+      | 'mystery_dossier'
+      | 'spotlight_figure'
+      | 'survival_step'
+      | 'warning_alert'
+      | 'map_route'
+      | 'timeline_date'
+      | 'cartoon_story'
+      | 'money_twist';
+    badgeText?: string;
+    visualNote?: string;
+    accentColor?: string;
+  }>;
+  timing: {
+    duration: number;
+    estimated: boolean;
+    lines: Array<{ i: number; text: string; start: number; end: number }>;
+    words: Array<{ w: string; line: number; s: number; e: number }>;
+  };
+  metadata: {
+    reelTitle: string;
+    openingHook: string;
+    description: string;
+    hashtags: string[];
+    youtubeTags: string[];
+    sources: string[];
+  };
+  videoId: string | null;
+  previewUrl: string | null;
+  downloadUrl: string | null;
+  contactSheetUrl: string | null;
+  status: 'draft' | 'rendering' | 'ready' | 'failed';
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
