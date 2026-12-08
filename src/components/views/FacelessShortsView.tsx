@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   CalendarPlus,
+  CheckCircle2,
   Clapperboard,
   Download,
   Film,
   Grid2x2,
+  Loader2,
   Mic,
   Pause,
   Play,
@@ -112,11 +115,15 @@ export function FacelessShortsView() {
 
   // Workflow states
   const [generatingScript, setGeneratingScript] = useState(false);
+  const [creatingBlank, setCreatingBlank] = useState(false);
   const [savingEdits, setSavingEdits] = useState(false);
   const [uploadingAudio, setUploadingAudio] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [renderStage, setRenderStage] = useState('');
   const [renderProgress, setRenderProgress] = useState(0);
+  const [creationError, setCreationError] = useState<string | null>(null);
+  const [creationElapsedSec, setCreationElapsedSec] = useState<number>(0);
+  const [lastAudioDb, setLastAudioDb] = useState<number | null>(null);
   const [previewTab, setPreviewTab] = useState<'canvas' | 'mp4' | 'sheet'>('canvas');
 
   // Publishing state
@@ -146,6 +153,18 @@ export function FacelessShortsView() {
         // Ignore transient startup error
       });
   }, []);
+
+  // Real-time elapsed timer while script generation or MP4 rendering is running
+  const isPipelineActive = generatingScript || creatingBlank || rendering;
+  useEffect(() => {
+    if (!isPipelineActive) return;
+    const startedAt = Date.now();
+    setCreationElapsedSec(0);
+    const id = window.setInterval(() => {
+      setCreationElapsedSec((Date.now() - startedAt) / 1000);
+    }, 200);
+    return () => window.clearInterval(id);
+  }, [isPipelineActive]);
 
   // Pick up topic routed from Trend Research
   useEffect(() => {
@@ -200,6 +219,11 @@ export function FacelessShortsView() {
     setPlayTimeSec(0);
     playTimeRef.current = 0;
     setIsPlaying(false);
+    setCreationError(project.status === 'failed' ? project.errorMessage || 'Last render failed.' : null);
+    setLastAudioDb(null);
+    setRenderStage('');
+    setRenderProgress(project.status === 'ready' && project.previewUrl ? 100 : 0);
+    setCreationElapsedSec(0);
     setPreviewTab(project.previewUrl ? 'mp4' : 'canvas');
   }, []);
 
@@ -322,6 +346,10 @@ export function FacelessShortsView() {
     }
 
     setGeneratingScript(true);
+    setCreationError(null);
+    setRenderProgress(0);
+    setRenderStage('');
+    setLastAudioDb(null);
     try {
       const res = await apiJson<{ project: FacelessProjectRecord }>('/api/faceless/generate-script', {
         method: 'POST',
@@ -345,9 +373,39 @@ export function FacelessShortsView() {
         `Generated ${res.project.lines.length}-cut script (${res.project.timing.duration.toFixed(1)}s). Preview live or render MP4.`
       );
     } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'Script generation failed.');
+      const msg = err instanceof Error ? err.message : 'Script generation failed.';
+      setCreationError(msg);
+      pushToast('error', msg);
     } finally {
       setGeneratingScript(false);
+    }
+  };
+
+  const handleCreateBlankShort = async () => {
+    if (!user) {
+      pushToast('info', 'Sign in with Google to create a new Faceless Short project.');
+      const ok = await signInWithGoogle();
+      if (!ok) return;
+    }
+    setCreatingBlank(true);
+    try {
+      const res = await apiJson<{ project: FacelessProjectRecord }>('/api/faceless/projects', {
+        method: 'POST',
+        body: {
+          topic: topic.trim(),
+          style: selectedStyle,
+          language,
+          endHandle: endHandle.trim(),
+        },
+      });
+      hydrateProjectEditor(res.project);
+      setPreviewTab('canvas');
+      void loadProjects();
+      pushToast('success', `Created new ${selectedStyle} project. Edit your cuts or render right away.`);
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to create project.');
+    } finally {
+      setCreatingBlank(false);
     }
   };
 
@@ -427,6 +485,8 @@ export function FacelessShortsView() {
     if (!saved) return;
 
     setRendering(true);
+    setCreationError(null);
+    setLastAudioDb(null);
     setRenderProgress(5);
     setRenderStage('Starting 9:16 Faceless Short production pipeline...');
     setIsPlaying(false);
@@ -448,6 +508,7 @@ export function FacelessShortsView() {
           downloadUrl?: string;
           contactSheetUrl?: string;
           durationSec?: number;
+          meanVolumeDb?: number | null;
           timing?: FacelessProjectRecord['timing'];
           error?: string;
         }>(`/api/faceless/jobs/${encodeURIComponent(jobId)}`);
@@ -456,6 +517,9 @@ export function FacelessShortsView() {
         setRenderProgress(job.progress || 15);
 
         if (job.status === 'completed') {
+          setRenderProgress(100);
+          setRenderStage(job.stage || '9:16 MP4, Audio QA & Contact Sheet ready.');
+          setLastAudioDb(typeof job.meanVolumeDb === 'number' ? job.meanVolumeDb : null);
           setActiveProject((prev) =>
             prev
               ? {
@@ -480,11 +544,13 @@ export function FacelessShortsView() {
         if (job.status === 'failed') {
           throw new Error(job.error || 'Faceless Short rendering failed.');
         }
-        await new Promise((r) => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 750));
       }
       throw new Error('Rendering timed out. Please try a shorter script.');
     } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'MP4 render failed.');
+      const msg = err instanceof Error ? err.message : 'MP4 render failed.';
+      setCreationError(msg);
+      pushToast('error', msg);
     } finally {
       setRendering(false);
     }
@@ -641,14 +707,25 @@ export function FacelessShortsView() {
             Turn any topic or live trend into a 9:16 animated short with AI scriptwriting, natural voiceover or your own recording, word-synced captions, a 4×3 QA sheet, and direct Instagram Reels publishing.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handlePullLatestTrend}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-        >
-          <TrendingUp className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-          <span>Pull Latest Trend Topic</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={creatingBlank}
+            onClick={() => void handleCreateBlankShort()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{creatingBlank ? 'Creating...' : 'New Blank Short'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handlePullLatestTrend}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+          >
+            <TrendingUp className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+            <span>Pull Latest Trend Topic</span>
+          </button>
+        </div>
       </div>
 
       {/* Step 1: 6-Style Visual Selector */}
@@ -844,13 +921,206 @@ export function FacelessShortsView() {
           />
           <button
             type="submit"
-            disabled={generatingScript}
+            disabled={generatingScript || rendering}
             className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50 transition-colors whitespace-nowrap"
           >
             <Sparkles className="w-4 h-4" />
             <span>{generatingScript ? 'Writing Script & Shot Plan...' : 'Generate Script & Shot Plan'}</span>
           </button>
         </div>
+
+        {/* Real-Time Video Creation Progress Bar */}
+        {(() => {
+          const hasScript = Boolean(activeProject && editableLines.length > 0);
+          const isVideoReady = Boolean(activeProject?.status === 'ready' && activeProject.previewUrl && !rendering);
+          const hasError = Boolean(creationError && !isPipelineActive);
+
+          const overallPercent = rendering
+            ? Math.max(5, Math.min(100, Math.round(renderProgress)))
+            : isVideoReady
+              ? 100
+              : generatingScript || creatingBlank
+                ? 12
+                : hasScript
+                  ? 25
+                  : 0;
+
+          const statusHeadline = rendering
+            ? renderStage || 'Rendering 9:16 MP4...'
+            : generatingScript
+              ? 'Writing multi-cut script, visual motifs & pacing timeline...'
+              : creatingBlank
+                ? 'Creating blank Faceless Short workspace...'
+                : hasError
+                  ? creationError!
+                  : isVideoReady
+                    ? `9:16 MP4 & QA Sheet ready${lastAudioDb !== null ? ` · Audio verified (${lastAudioDb.toFixed(1)} dB)` : ''}`
+                    : hasScript
+                      ? `Script ready (${editableLines.length} cuts · ${formatSec(liveCanvasPayload?.duration || 0)}) — ready to render 9:16 MP4`
+                      : 'Enter a topic and generate a script to start real-time video creation';
+
+          type StepState = 'done' | 'active' | 'error' | 'pending';
+          const pipelineSteps: Array<{ label: string; state: StepState }> = [
+            {
+              label: '1. Script & Cuts',
+              state: generatingScript || creatingBlank
+                ? 'active'
+                : hasError && !hasScript
+                  ? 'error'
+                  : hasScript
+                    ? 'done'
+                    : 'pending',
+            },
+            {
+              label: '2. Voice & Audio Mix',
+              state: isVideoReady || (rendering && renderProgress >= 52)
+                ? 'done'
+                : rendering && renderProgress < 52
+                  ? 'active'
+                  : hasError && hasScript && renderProgress < 52
+                    ? 'error'
+                    : 'pending',
+            },
+            {
+              label: '3. 9:16 Frames',
+              state: isVideoReady || (rendering && renderProgress >= 94)
+                ? 'done'
+                : rendering && renderProgress >= 52 && renderProgress < 94
+                  ? 'active'
+                  : hasError && hasScript && renderProgress >= 52 && renderProgress < 94
+                    ? 'error'
+                    : 'pending',
+            },
+            {
+              label: '4. MP4 & Audio QA',
+              state: isVideoReady
+                ? 'done'
+                : rendering && renderProgress >= 94
+                  ? 'active'
+                  : hasError && hasScript && renderProgress >= 94
+                    ? 'error'
+                    : 'pending',
+            },
+          ];
+
+          const barColorClass = hasError
+            ? 'bg-red-600'
+            : isVideoReady
+              ? 'bg-emerald-600'
+              : 'bg-rose-600';
+
+          return (
+            <div
+              className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3"
+              aria-live="polite"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {isPipelineActive ? (
+                    <Loader2 className="w-4 h-4 text-rose-600 dark:text-rose-400 animate-spin shrink-0" />
+                  ) : hasError ? (
+                    <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                  ) : isVideoReady ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <Film className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                  )}
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white shrink-0">
+                    Video Creation Progress
+                  </span>
+                  <span
+                    className={`text-xs truncate ${
+                      hasError
+                        ? 'text-red-600 dark:text-red-400 font-medium'
+                        : isVideoReady
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    · {statusHeadline}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  {hasScript && !rendering && !isVideoReady && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRenderMp4()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-md bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 transition-opacity"
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                      <span>Render 9:16 MP4</span>
+                    </button>
+                  )}
+                  {(isPipelineActive || creationElapsedSec > 0) && (
+                    <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      {creationElapsedSec.toFixed(1)}s
+                    </span>
+                  )}
+                  <span
+                    className={`text-xs font-mono font-bold tabular-nums ${
+                      hasError
+                        ? 'text-red-600 dark:text-red-400'
+                        : isVideoReady
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : isPipelineActive
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {overallPercent}%
+                  </span>
+                </div>
+              </div>
+
+              <div
+                role="progressbar"
+                aria-label="Real-time video creation progress"
+                aria-valuenow={overallPercent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="w-full h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"
+              >
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ease-out ${barColorClass} ${
+                    isPipelineActive ? 'animate-pulse' : ''
+                  }`}
+                  style={{ width: `${overallPercent}%` }}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5">
+                {pipelineSteps.map((step) => (
+                  <div
+                    key={step.label}
+                    className={`flex items-center gap-1.5 text-xs ${
+                      step.state === 'done'
+                        ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                        : step.state === 'active'
+                          ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                          : step.state === 'error'
+                            ? 'text-red-600 dark:text-red-400 font-semibold'
+                            : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {step.state === 'done' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    ) : step.state === 'active' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : step.state === 'error' ? (
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <span className="w-3.5 h-3.5 inline-flex items-center justify-center shrink-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-current opacity-60" />
+                      </span>
+                    )}
+                    <span className="truncate">{step.label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
       </form>
 
       {/* Step 3: Split Production Workspace (Left: 9:16 Stage + MP4 + QA Sheet | Right: Editable Script + Publish) */}

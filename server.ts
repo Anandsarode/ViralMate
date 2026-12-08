@@ -99,6 +99,11 @@ import {
   synthesizeFacelessNarration,
 } from './server/skills/faceless-shorts/voice';
 import { renderFacelessShortMp4 } from './server/skills/faceless-shorts/renderer';
+import {
+  checkFacelessEnvironment,
+  measureMediaVolumeDb,
+  runFacelessPipelineSelftest,
+} from './server/skills/faceless-shorts/selftest';
 import type {
   FacelessRenderPayload,
   FacelessScriptLine,
@@ -341,6 +346,22 @@ async function createServer() {
       } finally {
         await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
       }
+      return;
+    }
+    if (req.query.check === 'selftest') {
+      const ip = req.ip || req.socket.remoteAddress || '';
+      const isLoopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+      if (!isLoopback) {
+        res.status(403).json({ error: 'Local diagnostic check only.' });
+        return;
+      }
+      const envReport = await checkFacelessEnvironment();
+      const selftest = await runFacelessPipelineSelftest();
+      res.json({
+        ...base,
+        setupCheck: envReport,
+        selftest,
+      });
       return;
     }
     if (req.query.check !== 'ai') {
@@ -1874,6 +1895,8 @@ async function createServer() {
     contactSheetUrl?: string;
     durationSec?: number;
     sizeBytes?: number;
+    meanVolumeDb?: number | null;
+    audioVerified?: boolean;
     timing?: {
       duration: number;
       estimated: boolean;
@@ -1969,6 +1992,109 @@ async function createServer() {
       styles: FACELESS_STYLES,
       voices: FACELESS_VOICES,
     });
+  });
+
+  // Web port of setup.sh: verifies Node 22+, FFmpeg/FFprobe, Headless Chrome, storage, and AI readiness
+  app.get('/api/faceless/setup-check', async (_req, res) => {
+    try {
+      const report = await checkFacelessEnvironment();
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Environment check failed.' });
+    }
+  });
+
+  // Web port of selftest.sh: runs real end-to-end 9:16 MP4 + QA sheet + volumedetect verification across styles
+  app.post('/api/faceless/selftest', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const body = req.body as { styles?: FacelessStyleId[] };
+    try {
+      const requested = Array.isArray(body?.styles) ? body.styles : undefined;
+      const report = await runFacelessPipelineSelftest(requested);
+      addPublishingLog({
+        user_id: req.user!.uid,
+        job_id: null,
+        action: 'faceless_selftest',
+        status: report.passed ? 'success' : 'error',
+        http_status: 200,
+        message: `Faceless Shorts pipeline selftest: ${report.passedCount}/${report.totalCount} styles passed in ${(report.totalDurationMs / 1000).toFixed(1)}s.`,
+      });
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Pipeline selftest failed.' });
+    }
+  });
+
+  // Web port of new_video.sh: instantly scaffolds a fresh editable project in any of the 6 styles
+  app.post('/api/faceless/projects', requireAuth, (req: AuthenticatedRequest, res) => {
+    const uid = req.user!.uid;
+    const body = req.body as {
+      title?: string;
+      topic?: string;
+      style?: FacelessStyleId;
+      language?: string;
+      endHandle?: string;
+    };
+    const style: FacelessStyleId =
+      body.style && FACELESS_STYLES.some((s) => s.id === body.style) ? body.style : 'deep-dive';
+    const styleMeta = FACELESS_STYLES.find((s) => s.id === style) || FACELESS_STYLES[0];
+    const topic = String(body.topic || '').trim().slice(0, 200);
+    const title = String(body.title || topic || `Untitled ${styleMeta.name} Short`).trim().slice(0, 140);
+    const language = String(body.language || 'English').trim().slice(0, 64) || 'English';
+    const endHandle = String(body.endHandle || '').trim().slice(0, 40);
+
+    const starterLines: FacelessScriptLine[] = [
+      {
+        text: topic || 'Write your opening hook here.',
+        caps: topic ? `${topic.split(/\s+/).slice(0, 4).join(' ')}` : 'Write your *OPENING | hook *here',
+        gap: 0.28,
+        motif: style === 'night-file' ? 'spotlight_figure' : style === 'paper-atlas' ? 'map_route' : style === 'stick-story' ? 'survival_step' : style === 'tall-tale' ? 'cartoon_story' : 'xray_body',
+        badgeText: style === 'stick-story' ? 'STEP 01' : style === 'paper-atlas' ? 'TIMELINE' : '',
+        visualNote: 'Opening cut',
+      },
+    ];
+    const timing = estimateFacelessTiming({
+      lines: starterLines,
+      speed: 1.0,
+      lead: 0.4,
+      gap: 0.28,
+      outro: 0.9,
+    });
+    const metadata: FacelessScriptMetadata = {
+      reelTitle: title,
+      openingHook: starterLines[0].text,
+      description: '',
+      hashtags: [],
+      youtubeTags: [],
+      sources: [],
+    };
+
+    const now = Date.now();
+    const projectId = `fl_${now}_${crypto.randomBytes(5).toString('hex')}`;
+    db.prepare(
+      `INSERT INTO faceless_projects
+         (id, user_id, title, topic, style, voice_id, voice_mode, music_mode, speed, language,
+          end_handle, script_json, timing_json, metadata_json, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'ai', 'built-in', 1.0, ?, ?, ?, ?, ?, 'draft', ?, ?)`
+    ).run(
+      projectId,
+      uid,
+      title,
+      topic || title,
+      style,
+      styleMeta.defaultVoice,
+      language,
+      endHandle,
+      JSON.stringify(starterLines),
+      JSON.stringify(timing),
+      JSON.stringify(metadata),
+      now,
+      now
+    );
+
+    const created = db
+      .prepare(`SELECT * FROM faceless_projects WHERE id = ? AND user_id = ?`)
+      .get(projectId, uid) as StoredFacelessProject;
+    res.status(201).json({ project: serializeFacelessProject(created) });
   });
 
   app.get('/api/faceless/projects', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -2400,6 +2526,20 @@ async function createServer() {
           onStage: setStage,
         });
 
+        // Automated Audio QA check (ported from selftest.sh volumedetect gate)
+        setStage('Running FFmpeg audio loudness & frame QA check...', 97);
+        const volumeMetrics = await measureMediaVolumeDb(outputMp4Path).catch(() => ({
+          meanVolumeDb: null,
+          maxVolumeDb: null,
+          audible: false,
+        }));
+        const expectsAudio = project.voice_mode !== 'captions-only' || project.music_mode === 'built-in';
+        if (expectsAudio && !volumeMetrics.audible) {
+          throw new Error(
+            `Audio QA check failed: rendered clip appears silent (${volumeMetrics.meanVolumeDb ?? 'unknown'} dB). Please retry rendering.`
+          );
+        }
+
         // Register rendered MP4 in uploaded_videos so it works directly with Publish Now & Content Calendar
         const videoId = `vid_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
         const safeSlug = project.title
@@ -2436,14 +2576,14 @@ async function createServer() {
           action: 'faceless_render',
           status: 'success',
           http_status: 200,
-          message: `Rendered 9:16 Faceless Short "${project.title}" (${project.style}, ${rendered.durationSec.toFixed(1)}s, ${(rendered.sizeBytes / (1024 * 1024)).toFixed(2)} MB).`,
+          message: `Rendered 9:16 Faceless Short "${project.title}" (${project.style}, ${rendered.durationSec.toFixed(1)}s, ${(rendered.sizeBytes / (1024 * 1024)).toFixed(2)} MB, audio ${volumeMetrics.meanVolumeDb !== null ? `${volumeMetrics.meanVolumeDb.toFixed(1)} dB` : 'verified'}).`,
         });
 
         const mediaToken = signMediaUrlToken(videoId, 6 * 3600);
         const sheetToken = signMediaUrlToken(`sheet_${projectId}`, 6 * 3600);
 
         jobState.status = 'completed';
-        jobState.stage = '9:16 MP4 & QA Contact Sheet ready!';
+        jobState.stage = '9:16 MP4, Audio QA & Contact Sheet ready!';
         jobState.progress = 100;
         jobState.videoId = videoId;
         jobState.previewUrl = `/api/media/stream/${videoId}?exp=${mediaToken.exp}&sig=${mediaToken.sig}`;
@@ -2451,6 +2591,8 @@ async function createServer() {
         jobState.contactSheetUrl = `/api/faceless/sheet/${projectId}?exp=${sheetToken.exp}&sig=${sheetToken.sig}`;
         jobState.durationSec = rendered.durationSec;
         jobState.sizeBytes = rendered.sizeBytes;
+        jobState.meanVolumeDb = volumeMetrics.meanVolumeDb;
+        jobState.audioVerified = volumeMetrics.audible || !expectsAudio;
         jobState.timing = finalTiming;
         jobState.updatedAt = Date.now();
       } catch (err) {

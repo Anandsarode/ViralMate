@@ -17,6 +17,10 @@ import {
   type AccountSnapshotForAgents,
   type VoiceProfile,
 } from '../skills/instagram-agent/orchestrator';
+import {
+  checkFacelessEnvironment,
+  type FacelessEnvReport,
+} from '../skills/faceless-shorts/selftest';
 
 let schedulerStarted = false;
 let isProcessingQueue = false;
@@ -290,9 +294,27 @@ export async function processDueAutopilotAgents(): Promise<void> {
   }
 }
 
+let latestDailyHealthReport: FacelessEnvReport | null = null;
+
+export function getLatestDailyHealthReport(): FacelessEnvReport | null {
+  return latestDailyHealthReport;
+}
+
+export async function runDailyEnvironmentCheck(): Promise<FacelessEnvReport> {
+  const report = await checkFacelessEnvironment();
+  latestDailyHealthReport = report;
+  if (!report.allSet) {
+    const failed = report.checks.filter((c) => !c.ok).map((c) => `${c.id}: ${c.detail}`);
+    console.warn('[VIRALMATE Daily Check] Issues detected:', failed.join(' | '));
+  }
+  return report;
+}
+
 export function startPublishingScheduler(): void {
   if (schedulerStarted) return;
   schedulerStarted = true;
+  // Run initial readiness check silently on startup
+  void runDailyEnvironmentCheck();
   // Run every minute to process scheduled publishing jobs server-side
   cron.schedule('* * * * *', () => {
     void processDueScheduledJobs();
@@ -300,5 +322,9 @@ export function startPublishingScheduler(): void {
   // Run every 15 minutes to execute due autonomous backend agent pipelines silently
   cron.schedule('*/15 * * * *', () => {
     void processDueAutopilotAgents();
+  });
+  // Run daily pipeline health & dependency verification at 04:00
+  cron.schedule('0 4 * * *', () => {
+    void runDailyEnvironmentCheck();
   });
 }

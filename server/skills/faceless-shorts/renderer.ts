@@ -28,7 +28,7 @@ function getBundledCanvasEngine(): string {
   return out;
 }
 
-function findHeadlessChromeBinary(): string {
+export function findHeadlessChromeBinary(): string {
   const candidates = [
     process.env.CHROME_PATH,
     '/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell',

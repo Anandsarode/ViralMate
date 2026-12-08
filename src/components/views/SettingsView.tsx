@@ -1,8 +1,31 @@
 import React, { useState } from 'react';
-import { CheckCircle2, RefreshCw, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, Clapperboard, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { apiJson } from '../../lib/api';
 import type { DiagnosticCheck } from '../../types/viralmate';
+
+interface StyleSelftestRow {
+  style: string;
+  styleName: string;
+  ok: boolean;
+  durationMs: number;
+  mp4Bytes: number;
+  contactSheetBytes: number;
+  framesRendered: number;
+  meanVolumeDb: number | null;
+  width: number;
+  height: number;
+  error?: string;
+}
+
+interface SelftestReport {
+  passed: boolean;
+  checkedAt: string;
+  totalDurationMs: number;
+  passedCount: number;
+  totalCount: number;
+  results: StyleSelftestRow[];
+}
 
 const COMMON_TIMEZONES = [
   'Asia/Kolkata',
@@ -34,6 +57,8 @@ export function SettingsView() {
     checkedAt: string;
     checks: DiagnosticCheck[];
   } | null>(null);
+  const [runningSelftest, setRunningSelftest] = useState(false);
+  const [selftestReport, setSelftestReport] = useState<SelftestReport | null>(null);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,13 +89,59 @@ export function SettingsView() {
     }
     setRunningDiagnostics(true);
     try {
-      const res = await apiJson<{ checkedAt: string; checks: DiagnosticCheck[] }>('/api/diagnostics');
-      setDiagnostics(res);
-      pushToast('success', 'Daily integration & queue health check complete.');
+      const [coreRes, facelessEnv] = await Promise.all([
+        apiJson<{ checkedAt: string; checks: DiagnosticCheck[] }>('/api/diagnostics'),
+        apiJson<{ allSet: boolean; checkedAt: string; checks: DiagnosticCheck[] }>('/api/faceless/setup-check', {
+          requireAuth: false,
+        }),
+      ]);
+      const existingIds = new Set(coreRes.checks.map((c) => c.id));
+      const mergedChecks = [
+        ...coreRes.checks,
+        ...facelessEnv.checks
+          .filter((c) => !existingIds.has(c.id))
+          .map((c) => ({ ...c, id: `faceless_${c.id}` })),
+      ];
+      setDiagnostics({
+        checkedAt: coreRes.checkedAt,
+        checks: mergedChecks,
+      });
+      pushToast('success', 'Daily integration & Faceless Shorts setup check complete.');
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Diagnostics failed.');
     } finally {
       setRunningDiagnostics(false);
+    }
+  };
+
+  const handleRunFacelessSelftest = async () => {
+    if (!user) {
+      pushToast('info', 'Sign in with Google to run the 6-style pipeline self-test.');
+      const ok = await signInWithGoogle();
+      if (!ok) return;
+    }
+    setRunningSelftest(true);
+    try {
+      const report = await apiJson<SelftestReport>('/api/faceless/selftest', {
+        method: 'POST',
+        body: {},
+      });
+      setSelftestReport(report);
+      if (report.passed) {
+        pushToast(
+          'success',
+          `All ${report.passedCount}/${report.totalCount} Faceless Shorts styles rendered real MP4 + audio cleanly (${(report.totalDurationMs / 1000).toFixed(1)}s).`
+        );
+      } else {
+        pushToast(
+          'error',
+          `Self-test completed with issues: ${report.passedCount}/${report.totalCount} styles passed.`
+        );
+      }
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Pipeline self-test failed.');
+    } finally {
+      setRunningSelftest(false);
     }
   };
 
@@ -219,21 +290,32 @@ export function SettingsView() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              Daily Integration &amp; Error Check
+              Daily Integration &amp; Pipeline Self-Test
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Verify server-side Gemini availability, Meta Graph API credentials, OAuth token status, and publishing queue health.
+              Verify server readiness (Node, FFmpeg, Chrome, Meta Graph API, publishing queue) and run a real 6-style MP4 + audio loudness self-test.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleRunDiagnostics()}
-            disabled={runningDiagnostics}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${runningDiagnostics ? 'animate-spin' : ''}`} />
-            <span>{runningDiagnostics ? 'Checking...' : 'Run Health Check'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleRunDiagnostics()}
+              disabled={runningDiagnostics}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${runningDiagnostics ? 'animate-spin' : ''}`} />
+              <span>{runningDiagnostics ? 'Checking...' : 'Run Setup & Health Check'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleRunFacelessSelftest()}
+              disabled={runningSelftest}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 whitespace-nowrap disabled:opacity-50"
+            >
+              <Clapperboard className="w-3.5 h-3.5" />
+              <span>{runningSelftest ? 'Testing All 6 Styles...' : 'Run 6-Style MP4 Self-Test'}</span>
+            </button>
+          </div>
         </div>
 
         {diagnostics && (
@@ -254,6 +336,41 @@ export function SettingsView() {
                 </span>
               </div>
             ))}
+          </div>
+        )}
+
+        {selftestReport && (
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-900 dark:text-white">
+                6-Style MP4 &amp; Audio QA Self-Test ({selftestReport.passedCount}/{selftestReport.totalCount} passed)
+              </span>
+              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {(selftestReport.totalDurationMs / 1000).toFixed(1)}s total
+              </span>
+            </div>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {selftestReport.results.map((r) => (
+                <div key={r.style} className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="font-medium text-slate-900 dark:text-slate-100">{r.styleName}</div>
+                    <div className="text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                      {r.ok
+                        ? `${r.width}×${r.height} · ${(r.mp4Bytes / 1024).toFixed(0)} KB MP4 · ${r.meanVolumeDb !== null ? `${r.meanVolumeDb.toFixed(1)} dB audio` : 'audio ok'} · ${(r.durationMs / 1000).toFixed(1)}s`
+                        : r.error || 'Failed'}
+                    </div>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1 font-medium ${
+                      r.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {r.ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <ShieldAlert className="w-3.5 h-3.5" />}
+                    <span>{r.ok ? 'Passed' : 'Failed'}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </section>
